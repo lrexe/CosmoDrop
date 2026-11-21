@@ -331,6 +331,71 @@ def linked(a, b):
                 or (b.referred_by and b.referred_by == a.telegram_id))
 
 
+LINKED_MAX = 10
+
+
+def linked_accounts(u, limit=LINKED_MAX):
+    """До limit связанных с u аккаунтов для админки — одним ограниченным запросом (те же правила, что linked)."""
+    conds = [User.referred_by == u.telegram_id]
+    ips = sorted(_public_ips(u))
+    if ips:
+        conds += [User.reg_ip.in_(ips), User.last_ip.in_(ips)]
+    if u.device_fp:
+        conds.append(User.device_fp == u.device_fp)
+    if u.referred_by:
+        conds.append(User.telegram_id == u.referred_by)
+    rows = (User.query.filter(User.id != u.id, db.or_(*conds))
+            .order_by(User.id).limit(limit).all())
+    return [{"telegram_id": x.telegram_id, "username": x.username} for x in rows]
+
+
+# ------------------------------------------------------------------ отыгрыш и стоп-кран выводов
+WAGER_LEFT = "Сначала отыграй депозит: поставь ещё {} в раундах"
+
+
+def wager_gate(user, cur):
+    """Вывод и перевод валюты cur — только если <cur>_wagered >= <cur>_deposited (отыгрыш 1x).
+
+    Проверка — условным UPDATE (no-op «wagered = wagered» при выполненном условии): условие читается
+    из БД в момент записи, а сама запись берёт блокировку (SQLite — на всю базу до commit, PostgreSQL —
+    строку). Параллельный возврат ставки, откатывающий wagered, не проскочит между проверкой и списанием.
+    """
+    pre = cur.lower()
+    mover(cur)
+    dep = db.func.coalesce(getattr(User, f"{pre}_deposited"), 0)
+    wag = db.func.coalesce(getattr(User, f"{pre}_wagered"), 0)
+    db.session.flush()
+    res = db.session.execute(db.update(User).where(User.id == user.id, wag >= dep)
+                             .values({f"{pre}_wagered": wag}).execution_options(synchronize_session=False))
+    db.session.expire(user, [f"{pre}_wagered", f"{pre}_deposited"])
+    if res.rowcount == 1:
+        return
+    d, w = db.session.execute(db.select(dep, wag).where(User.id == user.id)).one()
+    raise Refused(WAGER_LEFT.format(fmt_cur(max(0, d - w), cur)))
+
+
+PAYOUT_BURST, PAYOUT_BURST_WINDOW = 3, timedelta(minutes=60)
+PAYOUT_BURST_MSG = "Слишком много заявок на вывод — попробуй через час"
+
+
+def payout_burst_ok(user):
+    """Стоп-кран: не больше PAYOUT_BURST заявок (любых статусов) за час. Иначе — пометка для админа.
+
+    Вызывать ПОСЛЕ записи, взявшей блокировку (wager_gate): тогда подсчёт сериализован с параллельными
+    заявками того же игрока — в SQLite вторая ждёт commit первой, в PostgreSQL — блокировку строки
+    (lock(user)), и обе не увидят одно и то же «2 из 3».
+    """
+    recent = PayoutRequest.query.filter(PayoutRequest.user_id == user.id,
+                                        PayoutRequest.created_at >= now() - PAYOUT_BURST_WINDOW).count()
+    if recent < PAYOUT_BURST:
+        return True
+    db.session.execute(db.update(User).where(User.id == user.id).values(payout_flagged_at=now())
+                       .execution_options(synchronize_session=False))
+    db.session.commit()            # пометка остаётся, хотя сама заявка отклонена
+    log.warning("payout stop-crane: user %s made %s requests within an hour", user.telegram_id, recent)
+    return False
+
+
 # ------------------------------------------------------------------ IP и отпечаток устройства
 DEVICE_FP_RE = re.compile(r"^[0-9a-f]{16,64}$")
 IDENT_EVERY = 60.0                # пишем IP/отпечаток игрока не чаще раза в минуту
@@ -987,6 +1052,8 @@ def _stake_guard(pool_id, mode):
         return None, None, err("Доступ заблокирован", 403)
     if pool.organizer_id == user.id:
         return None, None, err("Организатор не может участвовать в своём раунде", 400)
+    if linked(user, db.session.get(User, pool.organizer_id)):
+        return None, None, err("Нельзя ставить в раунде связанного аккаунта", 400)
     return lock(user), pool, None
 
 
@@ -1335,6 +1402,7 @@ def transfer():
         lock(u)
     if user.is_banned:
         return err("Доступ заблокирован", 403)
+    wager_gate(user, cur)                     # отыгрыш 1x: иначе депозит ушёл бы альту без единой ставки
     if balance_of(user, cur) < amount:
         return err(f"Недостаточно {cur}", 400)
     fee = fee_floor(amount, TRANSFER_FEE_PERMILLE)
@@ -1382,6 +1450,9 @@ def payout_request():
         return err("Укажи, куда выводить", 400)
     if amount < PAYOUT_MIN[cur]:
         return err(f"Минимальный вывод — {fmt_cur(PAYOUT_MIN[cur], cur)}", 400)
+    wager_gate(user, cur)                     # первая запись запроса: держит блокировку до commit
+    if not payout_burst_ok(user):
+        return err(PAYOUT_BURST_MSG, 429)
     if balance_of(user, cur) < amount:
         return err(f"Недостаточно {cur}", 400)
 
@@ -1934,7 +2005,15 @@ def admin_payouts():
     if status != "all":
         q = q.filter_by(status=status)
     order = PayoutRequest.id if status == "pending" else PayoutRequest.id.desc()
-    return jsonify({"items": [r.to_dict(admin=True) for r in q.order_by(order).limit(200).all()]})
+    items, risk = [], {}                       # по игроку — один ограниченный запрос связанных
+    for r in q.order_by(order).limit(200).all():
+        d = r.to_dict(admin=True)
+        if r.user is not None:
+            if r.user_id not in risk:
+                risk[r.user_id] = _risk_fields(r.user)
+            d.update(risk[r.user_id])
+        items.append(d)
+    return jsonify({"items": items})
 
 
 @vloody_bp.route("/api/admin/payouts/<int:req_id>", methods=["POST"])
@@ -2074,6 +2153,11 @@ def admin_pool_refund(pool_id):
     return jsonify({"cancelled": True, "refunded": refunded})
 
 
+def _risk_fields(u):
+    """Антифрод-поля админки: пометка стоп-крана и до LINKED_MAX связанных аккаунтов."""
+    return {"payout_flagged_at": ts(u.payout_flagged_at), "linked_ids": linked_accounts(u)}
+
+
 @vloody_bp.route("/api/admin/users", methods=["GET"])
 def admin_users():
     denied = _admin_only()
@@ -2091,7 +2175,7 @@ def admin_users():
         "telegram_id": u.telegram_id, "name": display_name(u), "first_name": u.first_name,
         "balance": u.stars_balance, "balance_vdt": u.vdt_balance or 0, "banned": bool(u.is_banned), "level": u.level or 1,
         "staked": u.total_spent or 0, "earned": u.total_earned or 0,
-        "registered_ts": ts(u.registered_at),
+        "registered_ts": ts(u.registered_at), **_risk_fields(u),
     } for u in rows]})
 
 
@@ -2117,6 +2201,8 @@ def admin_user(tid):
         "gifts": [g.to_dict() for g in GiftItem.query.filter(
             GiftItem.owner_id == u.id, GiftItem.status != "withdrawn").all()],
         "ledger": [r.to_dict() for r in ledger],
+        "bonus": bonuses(u), "wager": {c: _wager(u, c) for c in CURRENCIES},
+        "reg_ip": u.reg_ip, "last_ip": u.last_ip, "device_fp": u.device_fp, **_risk_fields(u),
     })
 
 

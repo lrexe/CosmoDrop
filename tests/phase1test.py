@@ -418,6 +418,14 @@ check("transactions: поле currency", {x.get("currency") for x in items} == {
 # ---------- вывод
 TON_DEST = "UQ" + "C" * 46
 setbal("vlt3_alice", vld=1000, vdt=0)
+r = post("vlt3_alice", "/api/payout", {"currency": "VLD", "amount": 275, "destination": "@alice"})
+check("настоящие депозиты без отыгрыша: вывод -> 400 «Сначала отыграй депозит»",
+      r.status_code == 400 and (r.get_json() or {}).get("error", "").startswith("Сначала отыграй депозит")
+      and bals("vlt3_alice") == (1000, 0), (r.status_code, r.get_json()))
+with app.app_context():                     # отыгрыш 1x выполнен; сам гейт подробно проверяет phase2test
+    x = User.query.filter_by(telegram_id=IDS["vlt3_alice"]).first()
+    x.vld_wagered, x.vdt_wagered = x.vld_deposited or 0, x.vdt_deposited or 0
+    db.session.commit()
 r = post("vlt3_alice", "/api/payout", {"currency": "VDT", "amount": 2500, "destination": TON_DEST})
 check("вывод VDT при одном VLD -> 400", r.status_code == 400 and bals("vlt3_alice") == (1000, 0), (r.status_code, r.get_json()))
 r = post("vlt3_alice", "/api/payout", {"currency": "BTC", "amount": 500, "destination": "@alice"})
@@ -454,6 +462,10 @@ check("вывод 2500 милли-VDT -> к выплате 2213, net_nano = 2213
       and qv.get("currency") == "VDT" and qv.get("method") == "TON" and bals("vlt3_alice") == (425, 2500), (r.status_code, qv, nn))
 c.post(f"/api/admin/payouts/{qv.get('id', 0)}", headers=ADMIN, json={"action": "reject"})
 check("отклонение VDT-вывода возвращает VDT", bals("vlt3_alice") == (425, 5000), bals("vlt3_alice"))
+with app.app_context():                     # три заявки за час уже есть — четвёртая упёрлась бы в стоп-кран
+    for pr in PayoutRequest.query.filter_by(user_id=uid_of("vlt3_alice")).all():
+        pr.created_at = pr.created_at - timedelta(minutes=61)
+    db.session.commit()
 r = post("vlt3_alice", "/api/payout", {"method": "TON", "amount": 2500, "destination": TON_DEST})
 ql = (r.get_json() or {}).get("request") or {}
 check("legacy method=TON -> VDT", r.status_code == 200 and ql.get("currency") == "VDT" and bals("vlt3_alice") == (425, 2500), ql)

@@ -1,5 +1,6 @@
 """Этап 2: задача 1 — бонусный и основной карманы, ставка «сначала бонус», отыгрыш, возвраты;
-задача 2 — депозиты, +5% к TON, рефералка 5% от депозитов, IP и отпечаток устройства."""
+задача 2 — депозиты, +5% к TON, рефералка 5% от депозитов, IP и отпечаток устройства;
+задача 3 — отыгрыш 1x перед выводом и переводом, запрет ставок в раундах связанных аккаунтов, стоп-кран."""
 import hashlib, hmac, json, os, sys, time
 from urllib.parse import urlencode
 
@@ -540,6 +541,231 @@ check("REF_RATE 1% со ставок убран", getattr(vloody, "REF_RATE", No
 with app.app_context():
     LedgerTx.query.filter(LedgerTx.ref.in_(T2_REFS)).delete(synchronize_session=False)
     TonDeposit.query.filter(TonDeposit.user_id.in_(
+        [x.id for x in User.query.filter(User.telegram_id.in_(list(IDS.values()))).all()])).delete(
+        synchronize_session=False)
+    db.session.commit()
+
+# ================================================================== ЗАДАЧА 3: отыгрыш 1x, связанные аккаунты, стоп-кран
+from models import PayoutRequest                               # noqa: E402
+IDS.update({"w1": 990002201, "t1": 990002202, "o1": 990002203, "q1": 990002204, "q2": 990002205,
+            "lo": 990002210, "lf": 990002211, "li": 990002212, "lr": 990002213, "lr2": 990002214, "lc": 990002215,
+            "k1": 990002220, "k2": 990002221})
+for who in ("w1", "t1", "o1", "q1", "q2", "lo", "lf", "li", "lr", "lr2", "lc", "k1", "k2"):
+    c.get("/api/profile", headers=hdr(who))
+T3_REFS = []          # точные ref проводок без user_id (комиссии переводов) — для уборки
+WAGER = "Сначала отыграй депозит: поставь ещё {} в раундах"
+
+
+def bump(who, **kw):
+    """Меняет только указанные поля игрока (setu обнуляет остальные)."""
+    with app.app_context():
+        x = User.query.filter_by(telegram_id=IDS[who]).first()
+        for k, v in kw.items():
+            setattr(x, k, v)
+        db.session.commit()
+
+
+def payout(who, amount, cur="VLD"):
+    dest = "@p2_" + who if cur == "VLD" else "UQ" + "A" * 46
+    return c.post("/api/payout", headers=hdr(who), json={"currency": cur, "amount": amount, "destination": dest})
+
+
+def send(who, to, amount, cur="VLD"):
+    r = c.post("/api/transfer", headers=hdr(who), json={"to_username": f"p2_{to}", "amount": amount, "currency": cur})
+    if r.status_code == 200:
+        with app.app_context():
+            out = LedgerTx.query.filter_by(user_id=uid(who), kind="transfer_out").order_by(LedgerTx.id.desc()).first()
+            T3_REFS.append(out.ref[:-len(":out")] + ":fee")
+    return r
+
+
+def n_payouts(who):
+    with app.app_context():
+        return PayoutRequest.query.filter_by(user_id=uid(who)).count()
+
+
+def org_pool(org, mode="wheel", currency="VLD", min_stake=10, **extra):
+    bump(org, vdt_balance=10000)
+    _n[0] += 1
+    g = c.post("/api/relay/gift-deposit", headers={"X-Relay-Secret": "relay-s"},
+               json={"telegram_id": IDS[org], "name": "P2 Gift", "tg_gift_id": f"p2t3-{_n[0]}-{time.time()}"}
+               ).get_json()["gift"]["id"]
+    body = {"mode": mode, "gift_id": g, "min_stake": min_stake, "currency": currency, **extra}
+    if mode != "vault":
+        body.setdefault("duration_min", 15)
+    r = c.post("/api/pools", headers=hdr(org), json=body)
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()["id"]
+
+
+# ---- 18. депозит 300 VLD без отыгрыша → вывод 400
+setu("w1")
+stars_pay("w1", 300, f"p2t3-w1-{RUN}")
+s = getu("w1")
+check("w1: депозит 300 — основной 300, deposited 300", (s["stars_balance"], s["vld_deposited"]) == (300, 300), s)
+vloody.DEMO_MODE = True
+try:
+    r = payout("w1", 275)
+    check("демо: вывод — сначала 403, даже без отыгрыша", r.status_code == 403, (r.status_code, r.get_json()))
+finally:
+    vloody.DEMO_MODE = False
+r = payout("w1", 275)
+check("вывод 275 без отыгрыша — 400", r.status_code == 400, (r.status_code, r.get_json()))
+check("текст: поставь ещё 300 VLD", (r.get_json() or {}).get("error") == WAGER.format("300 VLD"), r.get_json())
+check("заявки нет, баланс цел", n_payouts("w1") == 0 and getu("w1")["stars_balance"] == 300, getu("w1"))
+pw = new_pool("wheel", "VLD")
+r = c.post(f"/api/pools/{pw}/stake", headers=hdr("w1"), json={"amount": 100})
+check("w1 ставит 100 с основного", r.status_code == 200 and getu("w1")["vld_wagered"] == 100, getu("w1"))
+r = payout("w1", 275)
+check("после 100 из 300 — «поставь ещё 200 VLD»",
+      r.status_code == 400 and (r.get_json() or {}).get("error") == WAGER.format("200 VLD"), (r.status_code, r.get_json()))
+# валюты независимы: VLD не отыгран, а VDT-депозита не было — VDT выводится
+bump("w1", vdt_balance=3000)
+r = payout("w1", 2500, "VDT")
+check("VDT-вывод не зависит от VLD-отыгрыша — 200", r.status_code == 200, (r.status_code, r.get_json()))
+bump("w1", vdt_deposited=5000, vdt_wagered=1500, vdt_balance=3000)
+r = payout("w1", 2500, "VDT")
+check("VDT без отыгрыша — «поставь ещё 3.5 VDT»",
+      r.status_code == 400 and (r.get_json() or {}).get("error") == WAGER.format("3.5 VDT"), (r.status_code, r.get_json()))
+r = c.post(f"/api/pools/{pw}/stake", headers=hdr("w1"), json={"amount": 200})
+s = getu("w1")
+check("w1 доставил 200 — wagered 300, основной 0", (s["vld_wagered"], s["stars_balance"]) == (300, 0), s)
+bump("w1", stars_balance=500, vld_bonus=50)
+r = payout("w1", 520)
+check("вывод больше основного (бонус не в счёт) — 400 «Недостаточно VLD»",
+      r.status_code == 400 and (r.get_json() or {}).get("error") == "Недостаточно VLD", (r.status_code, r.get_json()))
+r = payout("w1", 500)
+s = getu("w1")
+check("отыграно 1x — вывод 500 проходит", r.status_code == 200, (r.status_code, r.get_json()))
+check("вывод съел только основной: основной 0, бонус 50", (s["stars_balance"], s["vld_bonus"]) == (0, 50), s)
+check("проводки вывода — только основной карман",
+      all(x[1] == "main" for x in rows("w1", kind="payout")) and len(rows("w1", kind="payout")) == 2,
+      rows("w1", kind="payout"))
+
+# ---- 19. организатор: доля раунда выводится без отыгрыша
+setu("o1")
+setu("k1", stars_balance=1000)
+setu("k2", stars_balance=1000)
+po = org_pool("o1")
+c.post(f"/api/pools/{po}/stake", headers=hdr("k1"), json={"amount": 300})
+c.post(f"/api/pools/{po}/stake", headers=hdr("k2"), json={"amount": 300})
+with app.app_context():
+    pl = db.session.get(Pool, po)
+    pl.ends_at = vloody.now() - vloody.timedelta(seconds=1)
+    db.session.commit()
+c.get(f"/api/pools/{po}", headers=hdr("o1"))
+s = getu("o1")
+check("организатор получил долю раунда (573)", s["stars_balance"] == 573, s)
+r = payout("o1", 573)
+check("доля организатора выводится без отыгрыша — 200", r.status_code == 200, (r.status_code, r.get_json()))
+
+# ---- 20. перевод: заблокирован до отыгрыша, бонус не переводится
+setu("t1", stars_balance=500, vld_bonus=100, vld_deposited=200)
+setu("q1")
+r = send("t1", "q1", 150)
+check("перевод без отыгрыша — 400 «поставь ещё 200 VLD»",
+      r.status_code == 400 and (r.get_json() or {}).get("error") == WAGER.format("200 VLD"), (r.status_code, r.get_json()))
+check("после отказа перевода ничего не сдвинулось",
+      getu("t1")["stars_balance"] == 500 and getu("q1")["stars_balance"] == 0)
+bump("t1", vld_wagered=200)
+r = send("t1", "q1", 550)
+check("перевод сверх основного (с бонусом хватало бы) — 400 «Недостаточно VLD»",
+      r.status_code == 400 and (r.get_json() or {}).get("error") == "Недостаточно VLD", (r.status_code, r.get_json()))
+r = send("t1", "q1", 500)
+s, q = getu("t1"), getu("q1")
+check("после отыгрыша перевод 500 — 200", r.status_code == 200, (r.status_code, r.get_json()))
+check("перевод взял только основной: основной 0, бонус 100", (s["stars_balance"], s["vld_bonus"]) == (0, 100), s)
+check("получатель: основной +450, бонус 0", (q["stars_balance"], q["vld_bonus"]) == (450, 0), q)
+check("проводки перевода — основной карман",
+      [x[1] for x in rows("t1", kind="transfer_out")] == ["main"]
+      and [x[1] for x in rows("q1", kind="transfer_in")] == ["main"])
+setu("t1", vdt_balance=3000, vdt_deposited=1000)
+r = send("t1", "q1", 1500, "VDT")
+check("VDT-перевод без VDT-отыгрыша — «поставь ещё 1 VDT»",
+      r.status_code == 400 and (r.get_json() or {}).get("error") == WAGER.format("1 VDT"), (r.status_code, r.get_json()))
+
+# ---- 21. ставка в раунде связанного аккаунта — 400
+LINKED = "Нельзя ставить в раунде связанного аккаунта"
+IDENT = {"lo": ("198.51.100.70", "198.51.100.71", "7" * 32),
+         "lf": ("198.51.100.80", "198.51.100.80", "7" * 32),      # тот же отпечаток
+         "li": ("198.51.100.90", "198.51.100.71", "9" * 32),      # общий IP (last ↔ last)
+         "lr": (None, None, None), "lr2": (None, None, None),
+         "lc": ("198.51.100.99", "198.51.100.99", "8" * 32)}
+with app.app_context():
+    for who, (rip, lip, fp) in IDENT.items():
+        x = User.query.filter_by(telegram_id=IDS[who]).first()
+        x.reg_ip, x.last_ip, x.device_fp = rip, lip, fp
+    User.query.filter_by(telegram_id=IDS["lr"]).first().referred_by = IDS["lo"]    # приглашён организатором
+    User.query.filter_by(telegram_id=IDS["lo"]).first().referred_by = IDS["lr2"]   # организатора пригласил lr2
+    db.session.commit()
+for who in ("lf", "li", "lr", "lr2", "lc"):
+    setu(who, stars_balance=1000)
+lw = org_pool("lo", "wheel")
+la = org_pool("lo", "auction")
+lv = org_pool("lo", "vault", min_stake=10, vault_max=25)
+with app.app_context():
+    lsec = json.loads(db.session.get(Pool, lv).cfg)["secret"]
+miss = 1 if lsec != 1 else 2
+for who, why in (("lf", "тот же отпечаток"), ("li", "общий IP"), ("lr", "приглашён организатором"),
+                 ("lr2", "пригласил организатора")):
+    r1 = c.post(f"/api/pools/{lw}/stake", headers=hdr(who), json={"amount": 100})
+    r2 = c.post(f"/api/pools/{la}/bid", headers=hdr(who), json={"amount": 100})
+    r3 = c.post(f"/api/pools/{lv}/vault", headers=hdr(who), json={"number": miss})
+    got = [(x.status_code, (x.get_json() or {}).get("error")) for x in (r1, r2, r3)]
+    check(f"связанный ({why}): колесо, аукцион и сейф — 400 «{LINKED}»", got == [(400, LINKED)] * 3, got)
+    check(f"связанный ({why}): баланс цел", getu(who)["stars_balance"] == 1000, getu(who))
+r = c.post(f"/api/pools/{lw}/stake", headers=hdr("lc"), json={"amount": 100})
+check("несвязанный игрок ставит в том же раунде — 200", r.status_code == 200, (r.status_code, r.get_json()))
+r = c.post(f"/api/pools/{lw}/stake", headers=hdr("lo"), json={"amount": 100})
+check("организатор в своём раунде — по-прежнему 400", r.status_code == 400, (r.status_code, r.get_json()))
+with app.app_context():
+    check("в раундах связанного организатора ставок от связанных нет",
+          PoolEntry.query.filter(PoolEntry.pool_id.in_([lw, la, lv])).count() == 1)
+
+# ---- 22. стоп-кран: 4-я заявка за час — 429 и пометка
+setu("q2", stars_balance=5000)
+codes = [payout("q2", 275).status_code for _ in range(3)]
+check("три заявки за час — 200", codes == [200, 200, 200], codes)
+r = payout("q2", 275)
+check("четвёртая за час — 429", r.status_code == 429, (r.status_code, r.get_json()))
+check("текст стоп-крана", (r.get_json() or {}).get("error") == "Слишком много заявок на вывод — попробуй через час",
+      r.get_json())
+with app.app_context():
+    flag = User.query.filter_by(telegram_id=IDS["q2"]).first().payout_flagged_at
+check("аккаунт помечен payout_flagged_at", flag is not None, flag)
+check("заявок по-прежнему три, списано 3×275", n_payouts("q2") == 3 and getu("q2")["stars_balance"] == 5000 - 825,
+      (n_payouts("q2"), getu("q2")))
+# заявки старше часа не считаются
+with app.app_context():
+    for pr in PayoutRequest.query.filter_by(user_id=uid("q2")).all():
+        pr.created_at = pr.created_at - vloody.timedelta(minutes=61)
+    db.session.commit()
+r = payout("q2", 275)
+check("старые (>60 мин) заявки не в счёт — снова 200", r.status_code == 200, (r.status_code, r.get_json()))
+
+# ---- 23. админка: payout_flagged_at и linked_ids
+items = c.get("/api/admin/payouts?status=all", headers=ADMIN).get_json()["items"]
+mine = [x for x in items if x.get("telegram_id") == IDS["q2"]]
+check("админ-заявки: payout_flagged_at у помеченного", mine and all(x.get("payout_flagged_at") for x in mine),
+      mine[:1])
+check("админ-заявки: есть linked_ids", mine and all(isinstance(x.get("linked_ids"), list) for x in mine), mine[:1])
+card = c.get(f"/api/admin/users/{IDS['lo']}", headers=ADMIN).get_json()
+lids = {x.get("telegram_id") for x in card.get("linked_ids") or []}
+check("карточка: linked_ids — по отпечатку, IP и рефералке в обе стороны",
+      {IDS["lf"], IDS["li"], IDS["lr"], IDS["lr2"]} <= lids and IDS["lc"] not in lids and IDS["lo"] not in lids, lids)
+check("карточка: не больше 10 связанных", len(card.get("linked_ids") or []) <= 10)
+check("карточка: payout_flagged_at пуст у непомеченного", card.get("payout_flagged_at") is None,
+      card.get("payout_flagged_at"))
+check("карточка: бонусы, отыгрыш и IP", all(k in card for k in ("bonus", "wager", "reg_ip", "last_ip")),
+      sorted(card))
+lst = c.get(f"/api/admin/users?q={IDS['q2']}", headers=ADMIN).get_json()["items"]
+check("список игроков: payout_flagged_at и linked_ids",
+      lst and lst[0].get("payout_flagged_at") and isinstance(lst[0].get("linked_ids"), list), lst[:1])
+
+with app.app_context():
+    LedgerTx.query.filter(LedgerTx.user_id == None, LedgerTx.ref.in_(T3_REFS)).delete(  # noqa: E711
+        synchronize_session=False)
+    PayoutRequest.query.filter(PayoutRequest.user_id.in_(
         [x.id for x in User.query.filter(User.telegram_id.in_(list(IDS.values()))).all()])).delete(
         synchronize_session=False)
     db.session.commit()

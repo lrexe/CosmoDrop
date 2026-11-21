@@ -69,6 +69,14 @@ post = lambda h, url, body=None: c.post(url, headers=h, json=body or {})
 ADMIN = {"X-Admin-Secret": "admin-s"}
 bal(A); bal(B)
 
+
+def wagered(tid):
+    """Отыгрыш 1x выполнен (как после ставок на сумму депозитов) — сам гейт проверяет phase2test."""
+    with app.app_context():
+        u = User.query.filter_by(telegram_id=tid).first()
+        u.vld_wagered, u.vdt_wagered = u.vld_deposited or 0, u.vdt_deposited or 0
+        db.session.commit()
+
 # ---------- депозит TON
 r = post(A, "/api/wallet/ton/intent", {"amount_ton": 0.1})
 check("депозит ниже минимума -> отказ", r.status_code == 400, r.status_code)
@@ -131,6 +139,11 @@ check("вывод на некорректный TON-адрес -> отказ", r
 r = post(A, "/api/payout", {"amount": 2500, "destination": "@ann", "method": "BTC"})
 check("неизвестный способ вывода -> отказ", r.status_code == 400, r.status_code)
 dest = "EQ" + "B" * 46
+r = post(A, "/api/payout", {"amount": 3000, "destination": dest, "currency": "VDT"})
+check("вывод настоящего TON-депозита до отыгрыша -> 400 с подсказкой",
+      r.status_code == 400 and (r.get_json() or {}).get("error", "").startswith("Сначала отыграй депозит")
+      and vdt(A) == 3500, (r.status_code, r.get_json()))
+wagered(ANN)
 r = post(A, "/api/payout", {"amount": 3000, "destination": dest, "currency": "VDT"}).get_json()
 q = r["request"]
 check("вывод TON: списано 3 VDT, комиссия 11.5%, к выплате 2.655 TON",
@@ -146,6 +159,7 @@ r = post(B, "/api/payout", {"amount": 200, "destination": "@ben", "method": "STA
 check("вывод в Stars ниже 275 VLD -> отказ", r.status_code == 400, r.status_code)
 c.post("/api/telegram_payment", headers=HOOK, json={"message": {"from": {"id": BEN}, "successful_payment": {
     "currency": "XTR", "total_amount": 100, "telegram_payment_charge_id": "charge-2"}}})
+wagered(BEN)
 r = post(B, "/api/payout", {"amount": 300, "destination": "@ben", "method": "STARS"}).get_json()
 check("вывод в Stars: комиссия 13.5%", r["request"]["commission"] == 40 and r["request"]["net"] == 260
       and r["request"]["currency"] == "VLD" and bal(B) == 0 and vdt(B) == 1000, r["request"])

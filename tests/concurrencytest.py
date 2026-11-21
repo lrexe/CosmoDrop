@@ -207,6 +207,48 @@ check("ставка одна, bonus_amount 30, банк 100",
       len(entries) == 1 and entries[0].bonus_amount == 30 and bank == 100,
       (len(entries), [e.bonus_amount for e in entries], bank))
 
+# ================================================================== 6. два вывода через отыгрыш: баланс — ровно на один
+with app.app_context():
+    x = User.query.filter_by(telegram_id=IDS["snd"]).first()
+    x.stars_balance, x.vld_bonus, x.vld_deposited, x.vld_wagered = 600, 50, 300, 300
+    db.session.commit()
+    before_n = PayoutRequest.query.filter_by(user_id=x.id).count()
+body6 = {"currency": "VLD", "amount": 600, "destination": "@cc_snd"}
+# _int_arg зовётся до проверки отыгрыша — оба потока подходят к ней одновременно
+res = race("_int_arg", lambda raw: raw == 600, [
+    lambda c: c.post("/api/payout", headers=hdr("snd"), json=body6),
+    lambda c: c.post("/api/payout", headers=hdr("snd"), json=body6),
+])
+codes = sorted(getattr(r, "status_code", repr(r)) for r in res)
+check("два вывода после отыгрыша, баланс на один: прошёл ровно один", codes == [200, 400], codes)
+with app.app_context():
+    x = User.query.filter_by(telegram_id=IDS["snd"]).first()
+    got = (x.stars_balance, x.vld_bonus, x.vld_deposited, x.vld_wagered)
+    n6 = PayoutRequest.query.filter_by(user_id=x.id).count() - before_n
+check("основной 0, бонус 50 не тронут, счётчики отыгрыша 300/300", got == (0, 50, 300, 300), got)
+check("новая заявка ровно одна", n6 == 1, n6)
+
+# ================================================================== 7. стоп-кран под гонкой: две заявки сверх двух за час
+with app.app_context():
+    x = User.query.filter_by(telegram_id=IDS["snd"]).first()
+    x.stars_balance, x.payout_flagged_at = 2000, None
+    db.session.commit()
+    recent = PayoutRequest.query.filter(PayoutRequest.user_id == x.id,
+                                        PayoutRequest.created_at >= datetime.utcnow() - timedelta(minutes=60)).count()
+check("перед гонкой у игрока две заявки за час", recent == 2, recent)
+body7 = {"currency": "VLD", "amount": 500, "destination": "@cc_snd"}
+res = race("_int_arg", lambda raw: raw == 500, [
+    lambda c: c.post("/api/payout", headers=hdr("snd"), json=body7),
+    lambda c: c.post("/api/payout", headers=hdr("snd"), json=body7),
+])
+codes = sorted(getattr(r, "status_code", repr(r)) for r in res)
+check("третья и четвёртая параллельно: одна 200, другая 429", codes == [200, 429], codes)
+with app.app_context():
+    x = User.query.filter_by(telegram_id=IDS["snd"]).first()
+    n7 = PayoutRequest.query.filter_by(user_id=x.id).count()
+    got = (x.stars_balance, x.payout_flagged_at is not None)
+check("заявок за час ровно три, списано 500, игрок помечен", n7 == 3 and got == (1500, True), (n7, got))
+
 # ================================================================== уборка
 with app.app_context():
     users = User.query.filter(User.telegram_id.in_(list(IDS.values()))).all()
