@@ -448,6 +448,11 @@
   filter: none;
 }
 .vl-dlg-note { margin: 0; font-size: var(--fs-sm); line-height: 1.5; color: var(--muted); }
+/* stake split preview «из бонуса X · с баланса Y» and the TON top-up bonus line (--cur-text on the dialog surface) */
+.vl-dlg-split { margin: -6px 0 0; font-size: var(--fs-sm); line-height: 1.4; color: var(--muted); text-align: center; }
+.vl-dlg-split:empty { display: none; }
+.vl-dlg-bonus { margin: 0; font-size: var(--fs-sm); font-weight: 600; line-height: 1.45; color: var(--cur-text); }
+.vl-dlg-bonus:empty { display: none; }
 .vl-dlg-note:empty { display: none; }
 
 /* ── fairness: a short article ── */

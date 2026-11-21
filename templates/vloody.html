@@ -57,7 +57,9 @@
       <div class="card vl-side-bal">
         <div class="vl-side-bal-lbl">Баланс</div>
         <div class="vl-side-bal-row vl-cur-vld"><svg class="ic" aria-hidden="true"><use href="#i-star"/></svg><span class="num vl-side-bal-val" id="sb-vld-val">0</span><span class="vl-side-bal-unit">VLD</span></div>
+        <div class="vl-side-bal-bonus vl-cur-vld num hid" id="sb-vld-bonus"></div>
         <div class="vl-side-bal-row vl-cur-vdt"><svg class="ic" aria-hidden="true"><use href="#i-ton"/></svg><span class="num vl-side-bal-val" id="sb-vdt-val">0</span><span class="vl-side-bal-unit">VDT</span></div>
+        <div class="vl-side-bal-bonus vl-cur-vdt num hid" id="sb-vdt-bonus"></div>
         <button type="button" class="vl-btn vl-btn-primary vl-btn-sm vl-btn-block" data-act="topup"><svg class="ic" aria-hidden="true"><use href="#i-create"/></svg>Пополнить</button>
       </div>
       <button type="button" class="vl-btn vl-btn-ghost vl-btn-sm vl-btn-block vl-side-theme" data-act="theme">
@@ -83,10 +85,10 @@
       <!-- две независимые валюты: нажатие на чип открывает пополнение именно этой валюты -->
       <div class="vl-bals" role="group" aria-label="Баланс">
         <button type="button" class="vl-bal vl-cur-vld" data-act="topup" title="Пополнить VLD звёздами">
-          <svg class="ic" aria-hidden="true"><use href="#i-star"/></svg><span class="num vl-bal-val" id="tb-vld-val">0</span><span class="vl-bal-unit">VLD</span><span class="sr-only">— пополнить</span>
+          <svg class="ic" aria-hidden="true"><use href="#i-star"/></svg><span class="num vl-bal-val" id="tb-vld-val">0</span><span class="vl-bal-unit">VLD</span><span class="vl-bal-bonus num hid" id="tb-vld-bonus" aria-hidden="true"></span><span class="sr-only" id="tb-vld-bonus-sr"></span><span class="sr-only">— пополнить</span>
         </button>
         <button type="button" class="vl-bal vl-cur-vdt" data-act="topup-ton" title="Пополнить VDT через TON">
-          <svg class="ic" aria-hidden="true"><use href="#i-ton"/></svg><span class="num vl-bal-val" id="tb-vdt-val">0</span><span class="vl-bal-unit">VDT</span><span class="sr-only">— пополнить</span>
+          <svg class="ic" aria-hidden="true"><use href="#i-ton"/></svg><span class="num vl-bal-val" id="tb-vdt-val">0</span><span class="vl-bal-unit">VDT</span><span class="vl-bal-bonus num hid" id="tb-vdt-bonus" aria-hidden="true"></span><span class="sr-only" id="tb-vdt-bonus-sr"></span><span class="sr-only">— пополнить</span>
         </button>
       </div>
     </header>
@@ -252,6 +254,7 @@
             <label class="sr-only" for="vt-num">Число от 1 до максимума</label>
             <input class="input num" id="vt-num" type="number" min="1" inputmode="numeric" placeholder="Твоё число" autocomplete="off">
             <button type="button" class="vl-btn vl-btn-primary" data-act="vault-try"><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>Взломать</button>
+            <p class="vl-rd-split num" id="vt-split" aria-live="polite"></p>
           </div>
           <div class="vl-win" id="vt-winner" role="status" aria-live="polite">
             <span class="vl-win-ic"><svg class="ic" aria-hidden="true"><use href="#i-leaders"/></svg></span>
@@ -323,6 +326,7 @@
             <label class="sr-only" for="auc-amt" id="auc-amt-lbl">Сумма ставки, VLD</label>
             <input class="input num" id="auc-amt" type="text" inputmode="numeric" placeholder="20+" autocomplete="off">
             <button type="button" class="vl-btn vl-btn-primary" data-act="auction-bid"><svg class="ic" aria-hidden="true"><use href="#i-eye-off"/></svg>Поставить вслепую</button>
+            <p class="vl-rd-split num" id="auc-split" aria-live="polite"></p>
           </div>
         </section>
 
@@ -494,8 +498,8 @@
             <section class="card vl-pf-wallet" aria-labelledby="pf-wal-h">
               <h2 class="vl-pf-kick" id="pf-wal-h"><svg class="ic" aria-hidden="true"><use href="#i-wallet"/></svg>Баланс</h2>
               <div class="vl-pf-bals">
-                <div class="vl-pf-bal vl-cur-vld"><svg class="ic" aria-hidden="true"><use href="#i-star"/></svg><span class="num" id="pf-vld">0</span><span class="vl-pf-bal-u">VLD</span><span class="vl-pf-bal-s">Stars · 1 ⭐ = 1 VLD</span></div>
-                <div class="vl-pf-bal vl-cur-vdt"><svg class="ic" aria-hidden="true"><use href="#i-ton"/></svg><span class="num" id="pf-vdt">0</span><span class="vl-pf-bal-u">VDT</span><span class="vl-pf-bal-s">TON · 1 TON = 1 VDT</span></div>
+                <div class="vl-pf-bal vl-cur-vld"><svg class="ic" aria-hidden="true"><use href="#i-star"/></svg><span class="num" id="pf-vld">0</span><span class="vl-pf-bal-u">VLD</span><span class="vl-pf-bal-s">Stars · 1 ⭐ = 1 VLD</span><span class="vl-pf-bal-bonus num hid" id="pf-vld-bonus"></span></div>
+                <div class="vl-pf-bal vl-cur-vdt"><svg class="ic" aria-hidden="true"><use href="#i-ton"/></svg><span class="num" id="pf-vdt">0</span><span class="vl-pf-bal-u">VDT</span><span class="vl-pf-bal-s">TON · 1 TON = 1 VDT</span><span class="vl-pf-bal-bonus num hid" id="pf-vdt-bonus"></span></div>
               </div>
               <div class="vl-pf-ton"><svg class="ic" aria-hidden="true"><use href="#i-ton"/></svg><span id="pf-ton">TON-кошелёк не подключён</span></div>
               <div class="vl-pf-acts">
@@ -503,6 +507,11 @@
                 <button type="button" class="vl-pf-act" data-act="transfer-open"><span class="vl-pf-act-ic"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></span>Перевести</button>
                 <button type="button" class="vl-pf-act" data-act="payout-open"><span class="vl-pf-act-ic"><svg class="ic" aria-hidden="true"><use href="#i-out"/></svg></span>Вывести</button>
               </div>
+            </section>
+            <section class="card vl-pf-wager" aria-labelledby="pf-wg-h">
+              <h2 class="vl-pf-kick" id="pf-wg-h"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>Отыгрыш депозита</h2>
+              <p class="vl-pf-wg-note">Пополнение нужно один раз поставить в раундах — после этого его можно вывести или перевести. Бонусы тратятся только на ставки и первыми.</p>
+              <div class="vl-pf-wg-list" id="pf-wager-body" aria-live="polite"></div>
             </section>
             <section class="vl-pf-panel vl-pf-inv on" id="ptc-inv" role="tabpanel" aria-labelledby="pt-inv">
               <h2 class="vl-sc-h vl-pf-inv-h" id="pf-inv-h">Инвентарь</h2>
@@ -540,14 +549,14 @@
 
             <section class="card vl-pf-ref" aria-labelledby="pf-ref-h">
               <h2 class="vl-pf-kick" id="pf-ref-h"><svg class="ic" aria-hidden="true"><use href="#i-share"/></svg>Рефералы</h2>
-              <p class="vl-pf-ref-s">Приглашай друзей и получай <b id="ref-rate">1%</b> с их ставок. Выплачивается из комиссии платформы.</p>
+              <p class="vl-pf-ref-s"><b id="ref-rate">5%</b> от каждого пополнения друга — бонусом на ставки. Бонус приходит в валюте пополнения: за Stars — в VLD, за TON — в VDT.</p>
               <div class="vl-pf-ref-link">
                 <span class="num" id="ref-link">—</span>
                 <button type="button" class="vl-btn vl-btn-ghost vl-btn-sm vl-btn-icon" data-act="ref-copy" aria-label="Скопировать ссылку" title="Скопировать"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg></button>
               </div>
               <dl class="vl-pf-ref-stats">
                 <div><dt>Приглашено</dt><dd class="num" id="ref-invited">0</dd></div>
-                <div><dt>Заработано</dt><dd class="num" id="ref-earned">0</dd></div>
+                <div><dt>Получено бонусом</dt><dd class="num" id="ref-earned">0</dd></div>
               </dl>
               <button type="button" class="vl-btn vl-btn-ghost vl-btn-sm vl-btn-block" data-act="ref-share"><svg class="ic" aria-hidden="true"><use href="#i-share"/></svg>Поделиться ссылкой</button>
             </section>
@@ -603,6 +612,7 @@
       <div class="vl-dlg-hint"><span>Минимум <b class="num" id="sm-min">5 VLD</b></span><span>Баланс <b class="num" id="sm-bal">0</b></span></div>
       <label class="sr-only" for="sm-input">Своя сумма</label>
       <input class="input num vl-dlg-input" id="sm-input" type="text" inputmode="numeric" placeholder="Своя сумма" autocomplete="off">
+      <p class="vl-dlg-split num" id="sm-split" aria-live="polite"></p>
       <p class="vl-dlg-alert" id="sm-warn" role="alert"></p>
       <button type="button" class="vl-btn vl-btn-primary vl-btn-block vl-dlg-cta" data-act="stake-confirm">Подтвердить ставку</button>
     </div>
@@ -658,6 +668,7 @@
             <span class="vl-dlg-equiv-eq" aria-hidden="true">=</span>
             <span class="vl-dlg-equiv-side is-get"><span class="num" id="tt-eq-vdt">0</span><span class="vl-dlg-unit">VDT</span></span>
           </div>
+          <p class="vl-dlg-bonus vl-cur-vdt" id="tt-bonus" aria-live="polite"></p>
           <button type="button" class="vl-btn vl-btn-primary vl-btn-block vl-dlg-cta" data-act="ton-pay"><svg class="ic" aria-hidden="true"><use href="#i-wallet"/></svg>Оплатить в кошельке</button>
         </div>
         <div id="tt-wait" class="hid">

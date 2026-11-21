@@ -30,6 +30,14 @@ OVER_PAIRS = [
     ("muted", "field", ("bg", "surface", "surface-2")),
     ("text", "field", ("bg", "surface", "surface-2")),
 ]
+# Текст валюты на подкраске своей валюты: color-mix(in srgb, --tint P%, подложка) — то же, что tint с альфой P
+# поверх подложки. Профиль: «+N бонус» и единица на строке баланса (8%, карточка кошелька — градиент
+# surface/surface-2); чипы баланса в шапке: единица валюты (11%, при наведении 18%, на --surface).
+MIX_PAIRS = [
+    ("vld-text", "vld", 0.08, ("surface", "surface-2")), ("vdt-text", "vdt", 0.08, ("surface", "surface-2")),
+    ("vld-text", "vld", 0.11, ("surface",)), ("vdt-text", "vdt", 0.11, ("surface",)),
+    ("vld-text", "vld", 0.18, ("surface",)), ("vdt-text", "vdt", 0.18, ("surface",)),
+]
 REQUIRED = ["bg", "bg-glow", "surface", "surface-2", "vl-line", "text", "muted", "accent", "accent-2",
             "on-accent", "accent-text", "success", "warn", "danger", "vld", "vld-text", "vdt", "vdt-text", "shadow-1", "shadow-2", "shadow-cta",
             "focus", "field", "r-sm", "r-md", "r-lg", "font", "vl-mono"]
@@ -151,6 +159,15 @@ def main():
                     continue
                 r = ratio(a, over(top, b))
                 check(f"{theme}: {fg}/{bg} (on {base}) >= {AA}", r >= AA, f"{v[fg]} on {v[bg]} over {v[base]} = {r:.2f}")
+        for fg, tint, alpha, bases in MIX_PAIRS:
+            a, t = hex_rgb(v.get(fg, "")), hex_rgb(v.get(tint, ""))
+            if a is None or t is None:
+                check(f"{theme}: {fg}/{tint} are #rrggbb", False, f"{v.get(fg)!r} / {v.get(tint)!r}")
+                continue
+            for base in bases:
+                b = hex_rgb(v.get(base, ""))
+                r = ratio(a, over((t, alpha), b))
+                check(f"{theme}: {fg} on {int(alpha * 100)}% {tint} over {base} >= {AA}", r >= AA, f"{r:.2f}")
         # <meta name="theme-color"> / Telegram header colour in vl-theme.js must match --bg.
         js = ""
         if os.path.isfile(THEME_JS):

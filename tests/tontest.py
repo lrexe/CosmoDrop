@@ -166,7 +166,7 @@ check("вывод в Stars: комиссия 13.5%", r["request"]["commission"] 
 
 rates = prof(A)["rates"]
 check("клиент получает курсы", rates == {"stars_to_vld": 1, "ton_to_vdt": 1, "vld_per_ton": 1, "ton_min": 0.5,
-                                         "ton_enabled": True}, rates)
+                                         "ton_enabled": True, "ton_bonus": 0.05}, rates)
 
 # ---------- уборка
 with app.app_context():

@@ -169,6 +169,21 @@ body {
 .vl-bal > .ic { width: 16px; height: 16px; color: var(--cur); }
 .vl-bal-val { font-weight: 700; font-size: var(--fs-sm); color: var(--text); }
 .vl-bal-unit { font-size: var(--fs-xs); color: var(--cur-text); font-weight: 700; letter-spacing: .02em; }
+/* bonus badge on the chip corner («+N»): text --cur-text on --surface (AA pair in tests/test_contrast.py); absolute,
+   so a bonus never widens the chip and the top bar keeps its width on phones */
+.vl-bal-bonus {
+  position: absolute;
+  top: -7px;
+  right: -4px;
+  z-index: 1;
+  padding: 2px 5px;
+  border: 1px solid color-mix(in srgb, var(--cur) 50%, var(--vl-line));
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--cur-text);
+  font: 700 10px/1 var(--vl-mono);
+  pointer-events: none;
+}
 .vl-bal:focus-visible { outline: none; box-shadow: var(--focus); }
 .vl-bal:active { transform: scale(.97); }
 
@@ -330,6 +345,8 @@ body {
 .vl-side-bal-row + .vl-side-bal-row { margin-top: -8px; }
 .vl-side-bal-val { font-size: var(--fs-xl); font-weight: 700; color: var(--text); }
 .vl-side-bal-unit { font-size: var(--fs-sm); color: var(--cur-text, var(--muted)); font-weight: 700; }
+/* «+N бонус» under its currency row (card = --surface; --cur-text on it is AA-checked) */
+.vl-side-bal-bonus { margin: -10px 0 10px 24px; font-size: var(--fs-xs); font-weight: 700; color: var(--cur-text); }
 .vl-side-theme { justify-content: flex-start; color: var(--muted); }
 .vl-side-theme .ic { width: 18px; height: 18px; }
 

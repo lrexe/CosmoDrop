@@ -64,6 +64,26 @@
     const b = state.profile && state.profile.balances;
     return b ? (Number(b[cur]) || 0) : 0;
   };
+  // бонусный карман валюты (profile.bonus): тратится только на ставки этой валюты, не выводится и не переводится
+  const bonusOf = (cur) => {
+    const b = state.profile && state.profile.bonus;
+    return b ? Math.max(0, Number(b[cur]) || 0) : 0;
+  };
+  // на ставку/попытку идёт бонус + основной баланс; вывод и перевод — только основной
+  const spendable = (cur) => bal(cur) + bonusOf(cur);
+  // сколько ещё поставить до вывода (отыгрыш 1x депозита), из profile.wager
+  const wagerLeft = (cur) => {
+    const w = state.profile && state.profile.wager && state.profile.wager[cur];
+    return w ? Math.max(0, Number(w.left) || 0) : 0;
+  };
+  const wagerHint = (cur) => `Сначала отыграй депозит: поставь ещё ${fmtCur(wagerLeft(cur), cur)} в раундах`;
+  // как сервер списывает ставку: сначала бонус, остаток — с основного баланса. "" — если бонуса нет
+  function splitText(amount, cur) {
+    const b = bonusOf(cur);
+    if (!b || !(amount > 0)) return "";
+    const fromBonus = Math.min(b, amount);
+    return `из бонуса ${fmtCur(fromBonus, cur)} · с баланса ${fmtCur(amount - fromBonus, cur)}`;
+  }
   // поле суммы: для VDT нужна точка на экранной клавиатуре телефона
   const amountMode = (el, cur) => { el.inputMode = cur === "VDT" ? "decimal" : "numeric"; };
 
@@ -91,9 +111,25 @@
     return Math.floor(d / 86400) + " дн назад";
   }
 
+  // отпечаток устройства для антифрода (X-Device-Fp): SHA-256 от платформы, экрана, DPR, часового пояса, языка и UA,
+  // считается один раз за загрузку. Нет crypto.subtle (не https) — заголовок просто не отправляется.
+  const deviceFp = (async () => {
+    try {
+      if (!(window.crypto && window.crypto.subtle && window.TextEncoder)) return "";
+      let tz = "";
+      try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) {}
+      const src = [tg ? tg.platform : "", screen.width + "x" + screen.height, window.devicePixelRatio, tz,
+        navigator.language, navigator.userAgent].join("|");
+      const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(src));
+      return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+    } catch (e) { return ""; }
+  })();
+
   async function api(path, body) {
     const opts = { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json" } };
     if (tg && tg.initData) opts.headers["X-Telegram-Init-Data"] = tg.initData;
+    const fp = await deviceFp;
+    if (fp) opts.headers["X-Device-Fp"] = fp;
     if (body !== undefined) opts.body = JSON.stringify(body || {});
     const res = await fetch(path, opts);
     let data = null;
@@ -115,6 +151,33 @@
   }
   // ответы, где сервер вернул только VLD (`balance`), — VDT остаётся прежним
   const setVld = (v) => setBalances({ VLD: v, VDT: bal("VDT") });
+
+  // b — объект `bonus` из ответа сервера: {VLD, VDT}. Плашка «+N бонус» у каждой валюты видна, только если N > 0.
+  function setBonus(b) {
+    if (!b) return;
+    const v = { VLD: Math.max(0, Number(b.VLD) || 0), VDT: Math.max(0, Number(b.VDT) || 0) };
+    if (state.profile) state.profile.bonus = v;
+    // [валюта, чип в шапке, текст чипа для экранного диктора, боковая панель, профиль]
+    [["VLD", $("tb-vld-bonus"), $("tb-vld-bonus-sr"), $("sb-vld-bonus"), $("pf-vld-bonus")],
+      ["VDT", $("tb-vdt-bonus"), $("tb-vdt-bonus-sr"), $("sb-vdt-bonus"), $("pf-vdt-bonus")]].forEach(([cur, tb, sr, sb, pf]) => {
+      const n = fmtAmt(v[cur], cur), has = v[cur] > 0;
+      tb.textContent = "+" + n; sr.textContent = has ? `, бонус ${n} ${cur}` : "";
+      sb.textContent = `+${n} бонус`; pf.textContent = `+${n} бонус · только на ставки`;
+      [tb, sb, pf].forEach((el) => el.classList.toggle("hid", !has));
+    });
+  }
+  // ответ ставки/попытки: балансы, бонус и отыгрыш (wagered растёт на часть, списанную с основного баланса)
+  function applySpend(r, cur, amount) {
+    const before = bonusOf(cur);
+    setBalances(r.balances); setBonus(r.bonus);
+    const w = state.profile && state.profile.wager && state.profile.wager[cur];
+    if (w && r.bonus) {
+      const main = Math.max(0, amount - Math.max(0, before - bonusOf(cur)));
+      w.wagered = (Number(w.wagered) || 0) + main;
+      w.left = Math.max(0, (Number(w.deposited) || 0) - w.wagered);
+      renderWager();
+    }
+  }
 
   // ------------------------------------------------------------------ навигация
   const SCREEN_TITLE = { home: "Раунды", events: "Лидеры", create: "Новый раунд", profile: "Профиль",
@@ -746,6 +809,7 @@
       : fin ? "Сейф вскрыт. Секретное число и seed раскрыты — результат можно проверить." : `${CANCELLED}. ${cancelSub(p)}`;
     $("vt-num").max = p.vault_max;
     $("vt-form").classList.toggle("hid", !live || p.is_organizer);
+    $("vt-split").textContent = live && !p.is_organizer ? splitText(p.min_stake, cur) : "";
     $("vt-cancel").classList.toggle("hid", !(live && p.is_organizer && !p.numbers.length));
 
     const safe = $("vault-safe");
@@ -797,11 +861,12 @@
     const p = state.pool; if (!p || vaultBusy) return;
     const num = parseInt($("vt-num").value, 10);
     if (!num || num < 1 || num > p.vault_max) { toast(`Введи число от 1 до ${p.vault_max}`); return; }
+    if (spendable(curOf(p)) < p.min_stake) { toast(`Недостаточно ${curOf(p)} на балансе`); return; }
     vaultBusy = true;
     const safe = $("vault-safe");
     try {
       const r = await api(`/api/pools/${p.id}/vault`, { number: num });
-      setBalances(r.balances);
+      applySpend(r, curOf(p), p.min_stake);
       $("vt-num").value = "";
       if (r.hit) { haptic("ok"); toast("Сейф вскрыт — подарок твой"); VLFx.confetti("jackpot"); }
       else { haptic("error"); toast(`Число ${num} — мимо`); }
@@ -835,6 +900,7 @@
     amountMode($("auc-amt"), cur);
     $("auc-form").classList.toggle("hid", !live || p.is_organizer);
     $("auc-cancel").classList.toggle("hid", !(live && p.is_organizer && !p.my_total && p.bank === 0));
+    aucSplit();
     $("auc-cd").dataset.ends = live ? p.ends_ts : "";
     $("auc-cd").textContent = live ? hms(p.ends_ts - nowTs()) : "—";
     $("auction-fair").innerHTML = fairHtml(p);
@@ -873,15 +939,23 @@
     } else shut.classList.add("is-open");
   }
 
+  // строка под полем ставки: как она спишется (бонус первым); без суммы — сколько бонуса уйдёт первым
+  function aucSplit() {
+    const p = state.pool; if (!p || p.mode !== "auction") return;
+    const cur = curOf(p), raw = $("auc-amt").value.trim(), n = raw ? toUnits(raw, cur) : 0;
+    $("auc-split").textContent = n > 0 ? splitText(n, cur)
+      : bonusOf(cur) ? `Бонус ${fmtCur(bonusOf(cur), cur)} уйдёт в ставку первым` : "";
+  }
+
   async function placeBid() {
     const p = state.pool; if (!p) return;
     const cur = curOf(p), amt = toUnits($("auc-amt").value, cur);
     if (isNaN(amt)) { toast(cur === "VDT" ? "Введи сумму в VDT, например 0.5" : "Введи целое число VLD"); return; }
     if (amt < p.min_stake) { toast(`Минимум ${fmtCur(p.min_stake, cur)}`); return; }
-    if (amt > bal(cur)) { toast(`Недостаточно ${cur} на балансе`); return; }
+    if (amt > spendable(cur)) { toast(`Недостаточно ${cur} на балансе`); return; }
     try {
       const r = await api(`/api/pools/${p.id}/bid`, { amount: amt });
-      setBalances(r.balances); $("auc-amt").value = "";
+      applySpend(r, cur, amt); $("auc-amt").value = ""; aucSplit();
       haptic("ok"); toast("Ставка принята — она скрыта до раскрытия");
       applyPool(r.pool, false);
     } catch (e) { toast(e.message); haptic("error"); }
@@ -890,14 +964,15 @@
   // ---------------------------------------------------------------- ставка в колесе
   function stakeOpen() {
     const p = state.pool; if (!p) return;
-    const cur = curOf(p), have = bal(cur), vdt = cur === "VDT";
+    const cur = curOf(p), have = spendable(cur), vdt = cur === "VDT";
     const sl = $("sm-slider");
     // шкала в единицах валюты раунда (VDT — милли): шаг 5/25 VLD или 0.01/0.1 VDT, потолок 1 000 VLD / 100 VDT
     sl.min = p.min_stake;
     sl.step = vdt ? (p.min_stake >= 100 ? 100 : 10) : (p.min_stake >= 25 ? 25 : 5);
     sl.max = Math.max(p.min_stake, Math.min(have, vdt ? 100000 : 1000));
     sl.value = Math.min(sl.max, Math.max(p.min_stake, vdt ? 1000 : 50));
-    $("sm-min").textContent = fmtCur(p.min_stake, cur); $("sm-bal").textContent = fmtCur(have, cur);
+    $("sm-min").textContent = fmtCur(p.min_stake, cur);
+    $("sm-bal").textContent = fmtCur(bal(cur), cur) + (bonusOf(cur) ? ` + ${fmtAmt(bonusOf(cur), cur)} бонус` : "");
     $("sm-unit").textContent = cur; $("sm-ic").setAttribute("href", "#" + CUR_ICON[cur]);
     $("sm-input").value = ""; amountMode($("sm-input"), cur);
     $("sm-input").placeholder = vdt ? "Своя сумма, например 0.5" : "Своя сумма";
@@ -912,7 +987,7 @@
     const n = raw === "" ? parseInt($("sm-slider").value, 10) || 0 : toUnits(raw, cur);
     if (isNaN(n)) return { amount: 0, shown: raw, ok: false, hint: cur === "VDT" ? "Введите сумму в VDT, например 0.5" : "Введите целое число VLD" };
     if (n < p.min_stake) return { amount: n, ok: false, hint: `Минимум ${fmtCur(p.min_stake, cur)}` };
-    if (n > bal(cur)) return { amount: n, ok: false, hint: `Недостаточно ${cur} на балансе` };
+    if (n > spendable(cur)) return { amount: n, ok: false, hint: `Недостаточно ${cur} на балансе` };
     return { amount: n, ok: true, hint: "" };
   }
   function stakeSync() {
@@ -922,6 +997,7 @@
     $("sm-pcount").textContent = p.participants;
     const bank = (p.bank || 0) + v;
     $("sm-chance").textContent = (bank ? ((p.my_total + v) / bank * 100).toFixed(1) : 0) + "%";
+    $("sm-split").textContent = st.ok ? splitText(st.amount, curOf(p)) : "";
     setAlert($("sm-warn"), st.hint);
     document.querySelector('[data-act="stake-confirm"]').disabled = !st.ok;
   }
@@ -930,7 +1006,7 @@
     const st = stakeState(); if (!st.ok) { stakeSync(); return; }
     try {
       const r = await api(`/api/pools/${p.id}/stake`, { amount: st.amount });
-      setBalances(r.balances); closeOv("stake-modal");
+      applySpend(r, curOf(p), st.amount); closeOv("stake-modal");
       haptic("ok"); toast("Ставка принята");
       applyPool(r.pool, false);
     } catch (e) { toast(e.message); haptic("error"); }
@@ -1241,10 +1317,28 @@
   const deskMq = window.matchMedia ? window.matchMedia("(min-width: 861px)") : null;
   const isDesk = () => !!(deskMq && deskMq.matches);
 
+  // карточка отыгрыша: по каждой валюте — сколько депозита уже поставлено в раундах. Без депозита полосы нет.
+  function renderWager() {
+    const W = state.profile && state.profile.wager; if (!W) return;
+    $("pf-wager-body").innerHTML = ["VLD", "VDT"].map((cur) => {
+      const w = W[cur] || {}, dep = Number(w.deposited) || 0, wag = Number(w.wagered) || 0, left = Math.max(0, Number(w.left) || 0);
+      const pct = dep ? Math.max(0, Math.min(100, Math.floor(wag / dep * 100))) : 100, k = cur.toLowerCase();
+      const bar = dep ? `<div class="vl-pf-wg-bar" role="progressbar" aria-label="Отыгрыш ${cur}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>` : "";
+      return `<div class="vl-pf-wg vl-cur-${k}">
+          <div class="vl-pf-wg-row">${icon(CUR_ICON[cur])}<b class="vl-pf-wg-cur">${cur}</b>
+            ${dep ? `<span class="num vl-pf-wg-n">${esc(fmtAmt(Math.min(wag, dep), cur))} / ${esc(fmtCur(dep, cur))}</span>` : ""}</div>
+          ${bar}
+          <p class="vl-pf-wg-s${left ? "" : " is-ok"}">${left ? `Отыграй ещё <b class="num">${esc(fmtCur(left, cur))}</b>, чтобы вывести` : "Вывод доступен"}</p>
+        </div>`;
+    }).join("");
+  }
+
   async function loadProfile(full) {
     try { state.profile = await api("/api/profile"); } catch (e) { toast(e.message); return; }
     const p = state.profile;
     setBalances(p.balances || { VLD: p.balance, VDT: 0 });
+    setBonus(p.bonus || { VLD: 0, VDT: 0 });
+    renderWager();
     $("pf-av").innerHTML = avHtml(p.avatar, p.photo); $("pf-name").textContent = p.name; $("pf-name").title = p.name;
     $("pf-handle").textContent = p.username ? "@" + p.username : "ID " + p.telegram_id;
     $("pf-won").textContent = fmt(p.stats.nft_won); $("pf-part").textContent = fmt(p.stats.participations);
@@ -1253,7 +1347,7 @@
     $("streak-info").textContent = p.streak_today
       ? "Сегодня серия продлена — возвращайся завтра"
       : "Сделай ставку сегодня, чтобы продлить серию";
-    $("ref-rate").textContent = (p.referral.rate * 100) + "%";
+    $("ref-rate").textContent = pctTxt(p.referral.rate * 100) + "%";
     // ?start: бот ответит кнопкой на текущий адрес приложения (Main Mini App URL в BotFather устаревает)
     $("ref-link").textContent = `https://t.me/${VL.bot}?start=${p.referral.code}`;
     $("ref-invited").textContent = fmt(p.referral.invited); $("ref-earned").textContent = `${fmtCur(p.referral.earned.VLD || 0, "VLD")} · ${fmtCur(p.referral.earned.VDT || 0, "VDT")}`;
@@ -1307,7 +1401,8 @@
 
   const TX_IC = { stake: "i-wheel", vault: "i-lock", bid: "i-eye-off", organizer_payout: "i-wallet", referral: "i-profile",
     transfer_out: "i-send", transfer_in: "i-wallet", payout: "i-out", payout_refund: "i-back", deposit: "i-star",
-    gift_fee: "i-rounds", gift_fee_refund: "i-back", refund: "i-back", create_fee: "i-create", bonus: "i-star" };
+    gift_fee: "i-rounds", gift_fee_refund: "i-back", refund: "i-back", create_fee: "i-create", bonus: "i-star",
+    deposit_bonus: "i-star" };
   const listEmpty = (ic, text, action) => `<div class="vl-pf-listempty">${emptyState(ic, text, action)}</div>`;
 
   async function loadTx() {
@@ -1317,7 +1412,7 @@
       box.innerHTML = items.length ? `<ul class="card vl-txl">${items.map((t) => `
         <li class="vl-tx">
           <span class="vl-tx-ic${t.amount >= 0 ? " is-pos" : ""}">${icon(TX_IC[t.kind] || "i-wallet")}</span>
-          <span class="vl-tx-id"><span class="vl-tx-n">${esc(t.title)}</span><span class="vl-tx-s">${ago(t.ts)}</span></span>
+          <span class="vl-tx-id"><span class="vl-tx-n">${esc(t.title)}</span><span class="vl-tx-s">${ago(t.ts)}${t.bucket === "bonus" ? `<span class="vl-tx-bonus vl-cur-${curOf(t).toLowerCase()}">бонус</span>` : ""}</span></span>
           <span class="vl-tx-v num ${t.amount >= 0 ? "is-pos" : "is-neg"}">${t.amount >= 0 ? "+" : "−"}${fmtAmt(Math.abs(t.amount), curOf(t))}<small class="vl-tx-u vl-cur-${curOf(t).toLowerCase()}">${curOf(t)}</small></span>
         </li>`).join("")}</ul>` : listEmpty("i-wallet", "Операций пока нет");
       VLFx.stagger(box.querySelector(".vl-txl"));
@@ -1467,13 +1562,13 @@
     if (!state.profile) return;
     const R = state.profile.rates;
     $("tu-note").textContent = VL.demo ? "Демо-режим: VLD зачисляются сразу и ничего не стоят" : "Оплата через Telegram Stars";
-    $("tu-rate").textContent = `1 ⭐ = ${R.stars_to_vld} VLD · без комиссии`;
+    $("tu-rate").textContent = `1 ⭐ = ${R.stars_to_vld} VLD · без комиссии · к пополнению Stars бонус не начисляется`;
     $("tu-amount").value = "";
     document.querySelectorAll("#tu-presets .vl-dlg-preset").forEach((c) => {
       c.classList.remove("is-on"); c.setAttribute("aria-pressed", "false");
       c.querySelector(".vl-dlg-preset-vld").textContent = fmt(+c.dataset.v * R.stars_to_vld) + " VLD";
     });
-    $("tt-note").textContent = `1 TON = ${R.ton_to_vdt} VDT · минимум ${R.ton_min} TON · без комиссии`;
+    $("tt-note").textContent = `1 TON = ${R.ton_to_vdt} VDT · минимум ${R.ton_min} TON · без комиссии · +${pctTxt(tonBonusRate() * 100)}% бонусом`;
     $("tt-slider").min = R.ton_min; $("tt-slider").value = Math.max(1, R.ton_min); $("tt-amount").value = "";
     tonReset(); starsCalc(); tonCalc();
     topupMode(mode === "ton" ? "ton" : "stars");
@@ -1511,11 +1606,21 @@
 
   // ---- TON
   const tonAmount = () => parseFloat($("tt-amount").value) || parseFloat($("tt-slider").value) || 0;
+  // бонус к TON-пополнению (доля, 0.05 = 5%) — из profile.rates; на бонусный карман VDT, только на ставки
+  const tonBonusRate = () => {
+    const r = state.profile && state.profile.rates && state.profile.rates.ton_bonus;
+    return r == null ? 0.05 : Number(r) || 0;
+  };
+  // как fee_floor на сервере: милли-VDT × промилле // 1000
+  const tonBonusOf = (milli) => Math.floor(milli * Math.round(tonBonusRate() * 1000) / 1000);
   function tonCalc() {
     const v = tonAmount();
     $("tt-val").textContent = v; $("tt-eq-ton").textContent = v;
     // зачисляется по факту: милли-VDT = nanoTON // 10⁶ (как nano_to_vdt на сервере)
-    $("tt-eq-vdt").textContent = fmtAmt(Math.floor(Math.round(v * 1e9) / 1e6), "VDT");
+    const milli = Math.floor(Math.round(v * 1e9) / 1e6), bonus = tonBonusOf(milli);
+    $("tt-eq-vdt").textContent = fmtAmt(milli, "VDT");
+    $("tt-bonus").textContent = bonus > 0
+      ? `+${pctTxt(tonBonusRate() * 100)}% бонусом: ещё +${fmtCur(bonus, "VDT")} на бонусный баланс — только на ставки` : "";
   }
   // the waiting spinner runs only while we poll; after the 5-minute give-up it is hidden (the status text stays)
   const tonSpin = (on) => document.querySelector("#tt-wait .vl-dlg-progress").classList.toggle("is-idle", !on);
@@ -1530,7 +1635,8 @@
     try { tonDep = await api("/api/wallet/ton/intent", { amount_ton: amount }); }
     catch (e) { toast(e.message); return; }
     $("tt-form").classList.add("hid"); $("tt-wait").classList.remove("hid"); tonSpin(true);
-    $("tt-w-amount").textContent = `${amount} TON → ${fmtCur(tonDep.will_credit, "VDT")}`;
+    const tb = tonDep.demo ? 0 : tonBonusOf(tonDep.will_credit);   // демо-оплата бонус не начисляет
+    $("tt-w-amount").textContent = `${amount} TON → ${fmtCur(tonDep.will_credit, "VDT")}` + (tb > 0 ? ` + ${fmtAmt(tb, "VDT")} бонус` : "");
     $("tt-w-addr").textContent = tonDep.address; $("tt-w-comment").textContent = tonDep.comment;
     $("tt-status").textContent = tonDep.demo ? "Демо: настоящий перевод не нужен" : "Ждём перевод в блокчейне…";
     $("tt-demo").classList.toggle("hid", !tonDep.demo);
@@ -1553,8 +1659,10 @@
   }
   function tonCredited(r) {
     setBalances(r.balances); haptic("ok");
-    toast(`TON получен · +${fmtCur(r.credited, "VDT")}`);
+    const tb = tonDep && !tonDep.demo ? tonBonusOf(r.credited) : 0;
+    toast(`TON получен · +${fmtCur(r.credited, "VDT")}` + (tb > 0 ? ` и +${fmtAmt(tb, "VDT")} бонусом` : ""));
     tonReset(); closeOv("topup-modal");
+    loadProfile(false);   // бонус и счётчик отыгрыша изменились — ответ проверки их не несёт
   }
   async function tonOpenWallet() {
     if (!tonDep || tonDep.demo) return;
@@ -1587,6 +1695,16 @@
     if (w.textContent !== msg) w.textContent = msg;
   }
 
+  const isOpen = (id) => ovStack.includes(id);
+  // свежий отыгрыш/бонус с сервера (ставки могли вернуться при отмене раунда), затем then()
+  function refreshWager(then) {
+    api("/api/profile").then((p) => {
+      if (!state.profile) return;
+      state.profile.wager = p.wager; setBonus(p.bonus); setBalances(p.balances); renderWager();
+      if (then) then();
+    }).catch(() => {});
+  }
+
   // ---------------------------------------------------------------- перевод
   // Получатель — @username (поиск без учёта регистра, с превью имени и фото). Валюта одна с обеих сторон:
   // VLD → VLD, VDT → VDT; сумма вводится в валюте (VDT — десятичная), уходит в единицах сервера (милли).
@@ -1598,6 +1716,7 @@
     $("tr-recip-status").innerHTML = "&nbsp;"; $("tr-recip-status").className = "vl-dlg-recip";
     $("tr-fee-label").textContent = `Комиссия перевода (${pctTxt(state.profile.limits.transfer_fee * 100)}%)`;
     transferCur(trCur); openOv("transfer-modal");
+    refreshWager(() => { if (isOpen("transfer-modal")) transferCalc(); });
   }
   function transferCur(cur) {
     trCur = cur;
@@ -1617,11 +1736,13 @@
     $("tr-calc-gross").textContent = fmtCur(n, cur); $("tr-calc-fee").textContent = "−" + fmtCur(fee, cur);
     $("tr-calc-net").textContent = fmtCur(n - fee, cur);
     let msg = "";
-    if (raw && isNaN(amt)) msg = cur === "VDT" ? "Введи сумму в VDT, например 1.5" : "Введи целое число VLD";
+    const lock = wagerLeft(cur) > 0;      // депозит не отыгран — переводить нельзя (бонус не переводится вовсе)
+    if (lock) msg = wagerHint(cur);
+    else if (raw && isNaN(amt)) msg = cur === "VDT" ? "Введи сумму в VDT, например 1.5" : "Введи целое число VLD";
     else if (n && n < min) msg = `Минимальная сумма перевода — ${fmtCur(min, cur)}`;
     else if (n > bal(cur)) msg = `Недостаточно ${cur} на балансе`;
     setAlert($("tr-warn"), msg);
-    $("tr-submit-btn").disabled = !(recipient && !msg && n >= min);
+    $("tr-submit-btn").disabled = lock || !(recipient && !msg && n >= min);
   }
   function transferLookup() {
     clearTimeout(lookupTimer); recipient = null; transferCalc();
@@ -1664,7 +1785,8 @@
     } catch (e) {
       toast(e.message); haptic("error");
       if (e.message === "Получатель изменился — проверь ещё раз") transferLookup();   // показать, кто теперь под этим именем
-      else transferCalc();
+      else { transferCalc(); setAlert($("tr-warn"), e.message); }   // текст сервера (400/429) — как есть
+      if (e.message.startsWith("Сначала отыграй")) refreshWager(() => { transferCalc(); setAlert($("tr-warn"), e.message); });
     }
   }
 
@@ -1685,6 +1807,7 @@
       : "Автовыплаты отключены — заявку обрабатывает администратор. При отказе сумма возвращается полностью.";
     payoutMode(poCur);
     openOv("payout-modal");
+    refreshWager(() => { if (isOpen("payout-modal")) payoutCalc(); });
   }
   function payoutMode(cur) {
     poCur = cur === "VDT" ? "VDT" : "VLD";
@@ -1711,12 +1834,14 @@
     const dest = $("po-destination").value.trim();
     const destOk = ton ? TON_RE.test(dest) : dest.length >= 3;
     let msg = "";
-    if (raw && isNaN(amt)) msg = ton ? "Введи сумму в VDT, например 2.5" : "Введи целое число VLD";
+    const lock = wagerLeft(poCur) > 0;    // депозит не отыгран — вывод закрыт до конца отыгрыша
+    if (lock) msg = wagerHint(poCur);
+    else if (raw && isNaN(amt)) msg = ton ? "Введи сумму в VDT, например 2.5" : "Введи целое число VLD";
     else if (n && n < P.min) msg = `Минимальный вывод — ${fmtCur(P.min, poCur)}`;
     else if (n > bal(poCur)) msg = `Недостаточно ${poCur} на балансе`;
     else if (dest && !destOk) msg = ton ? "Проверь адрес TON-кошелька" : "Укажи @username";
     setAlert($("po-warn"), msg);
-    $("po-submit-btn").disabled = !(!msg && n >= P.min && destOk);
+    $("po-submit-btn").disabled = lock || !(!msg && n >= P.min && destOk);
   }
   async function payoutConfirm() {
     const amount = toUnits($("po-amount").value, poCur);
@@ -1727,7 +1852,11 @@
       setBalances(r.balances); closeOv("payout-modal"); haptic("ok");
       toast("Заявка на вывод создана");
       switchPT("wd");
-    } catch (e) { toast(e.message); haptic("error"); }
+    } catch (e) {
+      toast(e.message); haptic("error");
+      setAlert($("po-warn"), e.message);   // текст сервера (отыгрыш 400, стоп-кран 429) — как есть
+      if (e.message.startsWith("Сначала отыграй")) refreshWager(() => { payoutCalc(); setAlert($("po-warn"), e.message); });
+    }
   }
 
   async function giftWithdraw(id) {
@@ -1856,6 +1985,7 @@
 
   $("sm-slider").addEventListener("input", () => { $("sm-input").value = ""; stakeSync(); });
   $("sm-input").addEventListener("input", stakeSync);
+  $("auc-amt").addEventListener("input", aucSplit);
   $("vt-num").addEventListener("input", vaultPick);
   $("vt-num").addEventListener("keydown", (e) => { if (e.key === "Enter") tryVault(); });
   $("auc-amt").addEventListener("keydown", (e) => { if (e.key === "Enter") placeBid(); });

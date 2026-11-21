@@ -804,6 +804,10 @@
 .vl-auc-form .input { flex: 1; min-width: 0; font-size: var(--fs-lg); font-weight: 700; text-align: center; }
 .vl-vt-form .vl-btn,
 .vl-auc-form .vl-btn { flex: none; }
+.vl-vt-form, .vl-auc-form { flex-wrap: wrap; }
+/* how a stake will be paid: «из бонуса X · с баланса Y» (muted on the page / card) */
+.vl-rd-split { flex-basis: 100%; margin: 0; font-size: var(--fs-sm); line-height: 1.4; color: var(--muted); text-align: center; }
+.vl-rd-split:empty { display: none; }
 
 /* number field. Narrow column (phone): 8 columns of 40px rows (7 below 340px), so 125 numbers take
    16 rows ≈ 730px instead of 21 × 54px. Cells stay ≥ 36px each way: a dense grid of equal targets with

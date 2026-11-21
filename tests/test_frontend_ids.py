@@ -138,5 +138,17 @@ check("тост создания раунда смотрит на posted, а н�
 check("реферальный доход показывается в обеих валютах", "p.referral.earned.VDT" in _js
       and "Заработано, VLD" not in vloody_html)
 
+# ---- этап 2: бонусы, отыгрыш, отпечаток устройства
+check("api() шлёт X-Device-Fp (SHA-256 через crypto.subtle, один раз за загрузку)",
+      '"X-Device-Fp"' in _js and 'crypto.subtle.digest("SHA-256"' in _js and _js.count("const deviceFp =") == 1)
+check("ставка/попытка проверяются по основному + бонусу, вывод и перевод — только по основному",
+      "n > spendable(cur)" in _js and "amt > spendable(cur)" in _js and "n > bal(poCur)" in _js and "n > bal(cur)" in _js)
+check("вывод и перевод закрыты, пока не отыгран депозит (кнопка выключена, подсказка)",
+      "lock || !(!msg && n >= P.min && destOk)" in _js and "lock || !(recipient && !msg && n >= min)" in _js)
+check("превью списания «из бонуса · с баланса» в ставке, аукционе и сейфе",
+      all(x in _js for x in ('$("sm-split")', '$("auc-split")', '$("vt-split")')) and "из бонуса" in _js)
+check("рефералка: 5% от пополнений бонусом (а не 1% со ставок)", "с их ставок" not in vloody_html
+      and "от каждого пополнения друга — бонусом на ставки" in vloody_html)
+
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

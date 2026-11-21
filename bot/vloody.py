@@ -1208,7 +1208,8 @@ def profile_dict(user):
         "rates": {"stars_to_vld": STARS_TO_VLD, "ton_to_vdt": 1,
                   "vld_per_ton": 1,           # старый ключ для текущего интерфейса: 1 TON = 1 VDT
                   "ton_min": TON_MIN_DEPOSIT_NANO / 1e9,
-                  "ton_enabled": bool(TON_WALLET) or DEMO_MODE},
+                  "ton_enabled": bool(TON_WALLET) or DEMO_MODE,
+                  "ton_bonus": DEPOSIT_BONUS_PERMILLE["VDT"] / 1000},   # +5% к TON — бонусом (подпись в пополнении)
     }
 
 
