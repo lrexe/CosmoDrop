@@ -181,6 +181,32 @@ with app.app_context():
                               LedgerTx.title.like(f"%раунд #{pid2} %")).count()
 check("возврат по аварийной отмене ровно один", n == 1 and bals("pl")[0] == 500, (n, bals("pl")))
 
+# ================================================================== 5. две ставки, бонус + основной покрывают ровно одну
+g3 = boot.post("/api/relay/gift-deposit", headers={"X-Relay-Secret": "relay-s"},
+               json={"telegram_id": IDS["org"], "name": "CC Gift 3", "tg_gift_id": "cc-race-3"}).get_json()["gift"]["id"]
+pid3 = boot.post("/api/pools", headers=hdr("org"),
+                 json={"mode": "wheel", "gift_id": g3, "min_stake": 10, "duration_min": 15}).get_json()["id"]
+with app.app_context():
+    x = User.query.filter_by(telegram_id=IDS["pl"]).first()
+    x.stars_balance, x.vld_bonus, x.vld_wagered = 70, 30, 0
+    db.session.commit()
+# _place зовётся после проверки «бонус + основной >= ставки» — оба потока её прошли
+res = race("_place", lambda user, pool, amount, kind, number=None: pool.id == pid3, [
+    lambda c: c.post(f"/api/pools/{pid3}/stake", headers=hdr("pl"), json={"amount": 100}),
+    lambda c: c.post(f"/api/pools/{pid3}/stake", headers=hdr("pl"), json={"amount": 100}),
+])
+codes = sorted(getattr(r, "status_code", repr(r)) for r in res)
+check("две ставки на бонус+основной ровно на одну: прошла ровно одна", codes == [200, 400], codes)
+with app.app_context():
+    x = User.query.filter_by(telegram_id=IDS["pl"]).first()
+    got = (x.stars_balance, x.vld_bonus, x.vld_wagered)
+    entries = PoolEntry.query.filter_by(pool_id=pid3).all()
+    bank = db.session.get(Pool, pid3).bank
+check("ничего не ушло в минус: основной 0, бонус 0, wagered 70", got == (0, 0, 70), got)
+check("ставка одна, bonus_amount 30, банк 100",
+      len(entries) == 1 and entries[0].bonus_amount == 30 and bank == 100,
+      (len(entries), [e.bonus_amount for e in entries], bank))
+
 # ================================================================== уборка
 with app.app_context():
     users = User.query.filter(User.telegram_id.in_(list(IDS.values()))).all()

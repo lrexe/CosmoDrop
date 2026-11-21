@@ -32,6 +32,14 @@ class User(db.Model):
 
     stars_balance = db.Column(db.Integer, default=0)   # баланс VLD
     vdt_balance = db.Column(db.Integer, default=0)     # баланс VDT в милли-VDT (1 VDT = 1000)
+    # бонусные карманы: только для ставок в своей валюте, не выводятся и не переводятся
+    vld_bonus = db.Column(db.Integer, default=0)
+    vdt_bonus = db.Column(db.Integer, default=0)       # в милли-VDT
+    # отыгрыш 1x: вывод валюты открыт, когда <cur>_wagered >= <cur>_deposited
+    vld_deposited = db.Column(db.Integer, default=0)
+    vld_wagered = db.Column(db.Integer, default=0)     # копит только основную часть ставок
+    vdt_deposited = db.Column(db.Integer, default=0)
+    vdt_wagered = db.Column(db.Integer, default=0)
     welcome_bonus = db.Column(db.Integer, default=0)   # демо-бонус: 1 — VLD и NFT, 2 — ещё и 1 VDT
     total_earned = db.Column(db.Integer, default=0)
     total_spent = db.Column(db.Integer, default=0)
@@ -364,6 +372,7 @@ class PoolEntry(db.Model):
     pool_id = db.Column(db.Integer, db.ForeignKey("pools.id"), nullable=False, index=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
     amount = db.Column(db.Integer, nullable=False)
+    bonus_amount = db.Column(db.Integer, default=0)                 # сколько из amount — бонусом (возврат — туда же)
     number = db.Column(db.Integer)                                  # только для сейфа
     created_at = db.Column(db.DateTime, default=datetime.utcnow, index=True)
 
@@ -380,13 +389,14 @@ class LedgerTx(db.Model):
     kind = db.Column(db.String(20), nullable=False, index=True)
     amount = db.Column(db.Integer, nullable=False)                  # + зачисление, − списание
     currency = db.Column(db.String(4), default="VLD", index=True)   # VLD | VDT (VDT — в милли)
+    bucket = db.Column(db.String(5), default="main")                # main | bonus — карман баланса
     title = db.Column(db.String(120), default="")
     ref = db.Column(db.String(128), unique=True)                    # id внешнего платежа — от дублей
     created_at = db.Column(db.DateTime, default=datetime.utcnow, index=True)
 
     def to_dict(self):
         return {"id": self.id, "kind": self.kind, "amount": self.amount, "currency": self.currency or "VLD",
-                "title": self.title, "ts": int(self.created_at.replace(tzinfo=timezone.utc).timestamp())}
+                "bucket": self.bucket or "main", "title": self.title, "ts": int(self.created_at.replace(tzinfo=timezone.utc).timestamp())}
 
 
 class PayoutRequest(db.Model):
@@ -439,8 +449,12 @@ def ensure_columns():
     """Мини-миграция: добавляет в существующие таблицы колонки, появившиеся позже."""
     added = {"gift_items": [("transfer_fee", "INTEGER DEFAULT 0"), ("slug", "VARCHAR(64)")],
              "payout_requests": [("net_nano", "BIGINT DEFAULT 0"), ("currency", "VARCHAR(4) DEFAULT 'VLD'")],
-             "users": [("welcome_bonus", "INTEGER DEFAULT 0"), ("vdt_balance", "INTEGER DEFAULT 0")],
-             "ledger": [("currency", "VARCHAR(4) DEFAULT 'VLD'")],
+             "users": [("welcome_bonus", "INTEGER DEFAULT 0"), ("vdt_balance", "INTEGER DEFAULT 0"),
+                       ("vld_bonus", "INTEGER DEFAULT 0"), ("vdt_bonus", "INTEGER DEFAULT 0"),
+                       ("vld_deposited", "INTEGER DEFAULT 0"), ("vld_wagered", "INTEGER DEFAULT 0"),
+                       ("vdt_deposited", "INTEGER DEFAULT 0"), ("vdt_wagered", "INTEGER DEFAULT 0")],
+             "ledger": [("currency", "VARCHAR(4) DEFAULT 'VLD'"), ("bucket", "VARCHAR(5) DEFAULT 'main'")],
+             "pool_entries": [("bonus_amount", "INTEGER DEFAULT 0")],
              "pools": [("currency", "VARCHAR(4) DEFAULT 'VLD'"), ("channel_id", "INTEGER")]}
     inspector = db.inspect(db.engine)
     for table, columns in added.items():

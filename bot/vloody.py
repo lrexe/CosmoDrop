@@ -161,7 +161,16 @@ def claim(obj, frm, to):
 CURRENCIES = ("VLD", "VDT")
 
 
-def _move(user, amount, kind, title, ref, cur, field, label):
+# карман → колонка users. Бонус тратится только на ставки своей валюты; не выводится и не переводится
+BUCKETS = {("VLD", "main"): "stars_balance", ("VLD", "bonus"): "vld_bonus",
+           ("VDT", "main"): "vdt_balance", ("VDT", "bonus"): "vdt_bonus"}
+
+
+def _move(user, amount, kind, title, ref, cur, bucket="main"):
+    field = BUCKETS.get((cur, bucket))
+    if field is None:
+        raise ValueError("Неизвестная валюта или карман")
+    label = cur
     if user is not None:
         # атомарно: «прибавить, если не уйдёт в минус» — проверка и запись одним UPDATE,
         # иначе два параллельных списания всего баланса оба прошли бы проверку
@@ -175,17 +184,17 @@ def _move(user, amount, kind, title, ref, cur, field, label):
             raise Refused(f"Недостаточно {label}")
         db.session.expire(user, [field])       # следующее чтение возьмёт значение из БД, а не старое
     db.session.add(LedgerTx(user_id=user.id if user else None, kind=kind, amount=amount,
-                            currency=cur, title=title[:120], ref=ref))
+                            currency=cur, bucket=bucket, title=title[:120], ref=ref))
 
 
-def move_vld(user, amount, kind, title, ref=None):
-    """Единственная точка изменения баланса VLD. user=None — доход платформы."""
-    _move(user, amount, kind, title, ref, "VLD", "stars_balance", "VLD")
+def move_vld(user, amount, kind, title, ref=None, bucket="main"):
+    """Единственная точка изменения баланса VLD (основной или бонусный карман). user=None — доход платформы."""
+    _move(user, amount, kind, title, ref, "VLD", bucket)
 
 
-def move_vdt(user, amount, kind, title, ref=None):
+def move_vdt(user, amount, kind, title, ref=None, bucket="main"):
     """Единственная точка изменения баланса VDT (в милли-VDT). user=None — доход платформы."""
-    _move(user, amount, kind, title, ref, "VDT", "vdt_balance", "VDT")
+    _move(user, amount, kind, title, ref, "VDT", bucket)
 
 
 move = move_vld      # старое имя для кода, который ещё не знает про две валюты
@@ -199,6 +208,41 @@ def mover(cur):
     raise ValueError("Неизвестная валюта")
 
 
+def _add_wagered(user, cur, delta):
+    """Атомарно двигает счётчик отыгрыша <cur>_wagered на delta, не опуская его ниже нуля."""
+    mover(cur)
+    if not delta:
+        return
+    name = f"{cur.lower()}_wagered"
+    col = db.func.coalesce(getattr(User, name), 0)
+    db.session.flush()
+    db.session.execute(db.update(User).where(User.id == user.id)
+                       .values({name: db.case((col + delta < 0, 0), else_=col + delta)})
+                       .execution_options(synchronize_session=False))
+    db.session.expire(user, [name])
+
+
+def debit_stake(user, cur, amount, kind, title):
+    """Списывает ставку: сначала бонусный карман, остаток — основной. Возвращает (bonus_part, main_part).
+
+    Каждая часть — своим атомарным условным UPDATE в _move; если параллельный запрос успел
+    потратить бонус или основной, _move бросит Refused и весь запрос откатится целиком.
+    В отыгрыш идёт только основная часть.
+    """
+    mover(cur)
+    db.session.flush()
+    col = getattr(User, BUCKETS[(cur, "bonus")])
+    have = db.session.execute(db.select(db.func.coalesce(col, 0)).where(User.id == user.id)).scalar() or 0
+    bonus_part = min(max(have, 0), amount)
+    main_part = amount - bonus_part
+    if bonus_part:
+        _move(user, -bonus_part, kind, title, None, cur, "bonus")
+    if main_part:
+        _move(user, -main_part, kind, title, None, cur, "main")
+        _add_wagered(user, cur, main_part)
+    return bonus_part, main_part
+
+
 def fee_floor(amount, permille):
     return amount * permille // 1000
 
@@ -210,8 +254,18 @@ def clean_currency(raw, default="VLD"):
 
 
 def balance_of(user, cur):
+    """Основной (выводимый) баланс валюты."""
     mover(cur)
     return (user.stars_balance if cur == "VLD" else user.vdt_balance) or 0
+
+
+def bonus_of(user, cur):
+    mover(cur)
+    return (user.vld_bonus if cur == "VLD" else user.vdt_bonus) or 0
+
+
+def bonuses(user):
+    return {c: bonus_of(user, c) for c in CURRENCIES}
 
 
 def fmt_cur(amount, cur):
@@ -315,8 +369,15 @@ def _refund_all(pool, reason):
             log.error("pool %s: staker %s missing, refund %s skipped", pool.id, e.user_id, e.amount)
             continue
         lock(staker)
-        refund(staker, e.amount, "refund", f"Возврат ставки · раунд #{pool.id} отменён",
-               ref=pool_ref(pool, f"refund:{e.id}"))       # второй возврат той же ставки физически не запишется
+        title = f"Возврат ставки · раунд #{pool.id} отменён"
+        bonus = min(max(e.bonus_amount or 0, 0), e.amount)   # каждая часть — в свой карман
+        main = e.amount - bonus
+        # ref уникален: второй возврат той же ставки физически не запишется
+        if main:
+            refund(staker, main, "refund", title, ref=pool_ref(pool, f"refund:{e.id}"))
+            _add_wagered(staker, pool.currency, -main)
+        if bonus:
+            refund(staker, bonus, "refund", title, ref=pool_ref(pool, f"refund:{e.id}:bonus"), bucket="bonus")
         if pool.currency == "VLD":
             staker.total_spent = max(0, (staker.total_spent or 0) - e.amount)
         refunded += e.amount
@@ -803,8 +864,8 @@ def _place(user, pool, amount, kind, number=None):
     if res.rowcount != 1:
         raise Refused("Раунд уже завершён")
     db.session.expire(pool, ["bank", "status"])
-    mover(pool.currency)(user, -amount, kind, title)
-    db.session.add(PoolEntry(pool_id=pool.id, user_id=user.id, amount=amount,
+    bonus_part, _ = debit_stake(user, pool.currency, amount, kind, title)
+    db.session.add(PoolEntry(pool_id=pool.id, user_id=user.id, amount=amount, bonus_amount=bonus_part,
                              number=number, created_at=now()))
     # опыт и статистика ставок ведутся в VLD; VDT-ставка засчитывает только активность дня
     bump_activity(user, amount if pool.currency == "VLD" else 0)
@@ -831,13 +892,13 @@ def _stake_or_bid(pool_id, mode, kind):
     amount, e = _amount(request.get_json(silent=True) or {}, pool)
     if e:
         return e
-    if balance_of(user, pool.currency) < amount:
+    if balance_of(user, pool.currency) + bonus_of(user, pool.currency) < amount:
         return err(f"Недостаточно {pool.currency}", 400)
     _place(user, pool, amount, kind)
     db.session.commit()
     return jsonify({"balance": user.stars_balance, "balances": {"VLD": user.stars_balance or 0,
                                                                 "VDT": user.vdt_balance or 0},
-                    "pool": pool_dict(pool, user, detail=True)})
+                    "bonus": bonuses(user), "pool": pool_dict(pool, user, detail=True)})
 
 
 @vloody_bp.route("/api/pools/<int:pool_id>/stake", methods=["POST"])
@@ -868,7 +929,7 @@ def vault_try(pool_id):
         return err(f"Число от 1 до {cfg['max']}", 400)
     if _number_taken(pool, number):
         return err("Это число уже занято", 400)
-    if balance_of(user, pool.currency) < pool.min_stake:
+    if balance_of(user, pool.currency) + bonus_of(user, pool.currency) < pool.min_stake:
         return err(f"Недостаточно {pool.currency}", 400)
 
     try:
@@ -885,10 +946,16 @@ def vault_try(pool_id):
         return err("Это число уже занято", 400)
     return jsonify({"hit": hit, "number": number, "balance": user.stars_balance,
                     "balances": {"VLD": user.stars_balance or 0, "VDT": user.vdt_balance or 0},
-                    "pool": pool_dict(pool, user, detail=True)})
+                    "bonus": bonuses(user), "pool": pool_dict(pool, user, detail=True)})
 
 
 # ================================================================== ПРОФИЛЬ
+def _wager(user, cur):
+    pre = cur.lower()
+    dep, wag = getattr(user, f"{pre}_deposited") or 0, getattr(user, f"{pre}_wagered") or 0
+    return {"deposited": dep, "wagered": wag, "left": max(0, dep - wag)}
+
+
 def profile_dict(user):
     lvl = user.level or 1
     base, nxt = cum_xp(lvl), cum_xp(lvl + 1)
@@ -904,6 +971,8 @@ def profile_dict(user):
         "username": user.username, "avatar": user.avatar, "photo": user.photo,
         "balance": user.stars_balance,
         "balances": {"VLD": user.stars_balance or 0, "VDT": user.vdt_balance or 0},
+        "bonus": bonuses(user),
+        "wager": {c: _wager(user, c) for c in CURRENCIES},
         "stats": {
             "nft_won": Pool.query.filter_by(winner_id=user.id, status="finished").count(),
             "participations": db.session.query(PoolEntry.pool_id).filter_by(
