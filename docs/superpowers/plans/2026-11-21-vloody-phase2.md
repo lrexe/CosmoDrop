@@ -21,7 +21,7 @@
 - Linked accounts: same non-empty, non-local `reg_ip`/`last_ip`, same non-empty `device_fp`, or a referral link either way. Stake in a round whose organizer is you or linked → 400 "Нельзя ставить в раунде связанного аккаунта".
 - Referral bonus skipped when the friend and referrer are linked by IP/fp (referral link itself obviously excluded from that check).
 - Stop-crane: 4th payout request within 60 minutes → 429 "Слишком много заявок на вывод — попробуй через час", set `payout_flagged_at`.
-- IP: use the first `X-Forwarded-For` value only when `request.remote_addr` is 127.0.0.1/::1; fingerprint header `X-Device-Fp` (hex, ≤64 chars, else ignored).
+- IP: use the rightmost `X-Forwarded-For` value (the one appended by our single local proxy hop; everything left of it is client-controlled) only when `request.remote_addr` is 127.0.0.1/::1, validated as an IP, else `remote_addr`; fingerprint header `X-Device-Fp` (hex, ≤64 chars, else ignored).
 - Every ledger write keeps a unique ref where the operation can repeat (deposits, referral: `ref:<deposit_ref>`).
 - Russian UI text; both themes; phone + desktop. Commit trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; stage only changed files.
 - A live dev server shares the SQLite DB: never restart it from a task, never delete non-test data.

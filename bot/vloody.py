@@ -334,30 +334,41 @@ def linked(a, b):
 # ------------------------------------------------------------------ IP и отпечаток устройства
 DEVICE_FP_RE = re.compile(r"^[0-9a-f]{16,64}$")
 IDENT_EVERY = 60.0                # пишем IP/отпечаток игрока не чаще раза в минуту
-# троттлинг в памяти процесса (user.id -> monotonic): без лишней колонки; после рестарта или в другом
+# троттлинг в памяти процесса (telegram_id -> monotonic): без лишней колонки; после рестарта или в другом
 # воркере — просто ещё одна запись, это безвредно. Пишем, только если что-то реально изменилось.
 _ident_seen = {}
 
 
+def _ident_throttled(telegram_id):
+    last = _ident_seen.get(telegram_id)
+    return last is not None and time.monotonic() - last < IDENT_EVERY
+
+
 def capture_identity(user):
-    """reg_ip — один раз (первый не-локальный), last_ip — последний не-локальный, device_fp — из X-Device-Fp."""
-    t = time.monotonic()
-    last = _ident_seen.get(user.id)
-    if last is not None and t - last < IDENT_EVERY:
+    """reg_ip — один раз (первый не-локальный), last_ip — последний не-локальный, device_fp — из X-Device-Fp.
+
+    Троттлинг (по telegram_id) запускается только когда в запросе есть годный IP или отпечаток:
+    запрос без них не блокирует фиксацию на минуту.
+    """
+    if _ident_throttled(user.telegram_id):
         return False
-    _ident_seen[user.id] = t
+    ip = client_ip()
+    fp = (request.headers.get("X-Device-Fp") or "").strip()
+    fp_ok = bool(DEVICE_FP_RE.fullmatch(fp))
+    if is_local_ip(ip) and not fp_ok:
+        return False
+    t = time.monotonic()
+    _ident_seen[user.telegram_id] = t
     if len(_ident_seen) > 20000:
         for k in [k for k, v in _ident_seen.items() if t - v >= IDENT_EVERY]:
             _ident_seen.pop(k, None)
-    ip = client_ip()
-    fp = (request.headers.get("X-Device-Fp") or "").strip()
     changed = {}
     if not is_local_ip(ip):
         if is_local_ip(user.reg_ip):
             changed["reg_ip"] = ip
         if user.last_ip != ip:
             changed["last_ip"] = ip
-    if DEVICE_FP_RE.fullmatch(fp) and user.device_fp != fp:
+    if fp_ok and user.device_fp != fp:
         changed["device_fp"] = fp
     if not changed:
         return False
@@ -561,7 +572,10 @@ IDENT_SKIP = ("/api/relay/", "/api/admin/", "/api/telegram_payment")    # слу
 def _capture_identity():
     if not request.path.startswith("/api/") or request.path.startswith(IDENT_SKIP):
         return
-    if current_identity() is None:                # не авторизован — guard_api уже ответил 401
+    ident = current_identity()
+    if ident is None:                             # не авторизован — guard_api уже ответил 401
+        return
+    if _ident_throttled(ident["telegram_id"]):    # недавно уже проверяли — даже без SELECT игрока
         return
     try:
         user = me()
@@ -1712,8 +1726,9 @@ def handle_payment_update(update):
     if not user:
         return {"status": "user_not_found"}
     vld = stars_to_vld(stars)
-    credit_deposit(user, "VLD", vld, charge, f"Пополнение · {stars} Telegram Stars")
     try:
+        # credit_deposit делает flush по ходу — дубль ref может упасть ещё до commit
+        credit_deposit(user, "VLD", vld, charge, f"Пополнение · {stars} Telegram Stars")
         db.session.commit()
     except IntegrityError:                            # тот же платёж параллельно уже зачислен
         db.session.rollback()

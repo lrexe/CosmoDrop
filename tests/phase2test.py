@@ -295,11 +295,19 @@ RUN = str(time.time_ns())
 
 # ---- 9. client_ip: X-Forwarded-For только от локального прокси
 with app.test_request_context("/api/profile", environ_base={"REMOTE_ADDR": "127.0.0.1"},
-                              headers={"X-Forwarded-For": "203.0.113.7, 10.0.0.1"}):
-    check("XFF от 127.0.0.1: берём первый адрес", vloody.client_ip() == "203.0.113.7", vloody.client_ip())
+                              headers={"X-Forwarded-For": "203.0.113.7"}):
+    check("XFF от 127.0.0.1: берём адрес, дописанный прокси", vloody.client_ip() == "203.0.113.7", vloody.client_ip())
+with app.test_request_context("/api/profile", environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                              headers={"X-Forwarded-For": "6.6.6.6, 203.0.113.7"}):
+    check("подставленный клиентом префикс XFF игнорируется — берём самый правый",
+          vloody.client_ip() == "203.0.113.7", vloody.client_ip())
+with app.test_request_context("/api/profile", environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                              headers={"X-Forwarded-For": "203.0.113.7, junk"}):
+    check("мусор в самом правом XFF — адрес прокси, не левое значение",
+          vloody.client_ip() == "127.0.0.1", vloody.client_ip())
 with app.test_request_context("/api/profile", environ_base={"REMOTE_ADDR": "::1"},
                               headers={"X-Forwarded-For": "2001:db8::5"}):
-    check("XFF от ::1: берём первый адрес", vloody.client_ip() == "2001:db8::5", vloody.client_ip())
+    check("XFF от ::1: берём адрес из XFF", vloody.client_ip() == "2001:db8::5", vloody.client_ip())
 with app.test_request_context("/api/profile", environ_base={"REMOTE_ADDR": "198.51.100.9"},
                               headers={"X-Forwarded-For": "203.0.113.7"}):
     check("XFF не от локального прокси игнорируется", vloody.client_ip() == "198.51.100.9", vloody.client_ip())
@@ -329,6 +337,11 @@ check("слишком длинный отпечаток игнорируется
 fresh_ident()
 c.get("/api/profile", headers=ip_hdr("r1", None))
 check("запрос без XFF (локальный адрес) не затирает last_ip", ident("r1")[1] == "203.0.113.11", ident("r1"))
+c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.12"))      # без fresh_ident: троттлинг не начинался
+check("запрос без годного IP/отпечатка не запускает поминутный троттлинг",
+      ident("r1")[1] == "203.0.113.12", ident("r1"))
+fresh_ident()
+c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.11"))
 fresh_ident()
 c.get("/api/admin/payouts", headers={**ADMIN, **ip_hdr("r1", "203.0.113.99")})
 check("служебные маршруты не трогают IP игроков", ident("r1")[1] == "203.0.113.11", ident("r1"))
@@ -446,6 +459,32 @@ with app.app_context():
     db.session.commit()
 stars_pay("f1", 300, f"p2t2-f1d-{RUN}")
 check("связи нет, бан снят → снова +5% (300 → +15)", getu("r1")["vld_bonus"] == 25, getu("r1"))
+# гонка доставки: параллельная доставка того же платежа записала ref=charge уже ПОСЛЕ нашей предпроверки;
+# дубль всплывает на flush внутри credit_deposit (_add_deposited), ещё до commit — это duplicate, не 500
+ch_race = f"p2t2-f1race-{RUN}"
+x1_id = uid("x1")
+_orig_lock = vloody.lock
+
+
+def _racing_lock(user):
+    vloody.lock = _orig_lock                                   # одна «параллельная» вставка
+    with db.engine.begin() as conn:                            # отдельное соединение = другой воркер
+        conn.execute(db.insert(LedgerTx).values(user_id=x1_id, kind="deposit", amount=1, currency="VLD",
+                                                bucket="main", title="race", ref=ch_race))
+    return _orig_lock(user)
+
+
+f1_before = getu("f1")
+vloody.lock = _racing_lock
+try:
+    res = stars_pay("f1", 100, ch_race)
+except Exception as e:                                         # noqa: BLE001
+    res = {"status": "raised " + type(e).__name__}
+finally:
+    vloody.lock = _orig_lock
+check("IntegrityError посреди credit_deposit — статус duplicate", res.get("status") == "duplicate", res)
+check("после такого дубля ничего не зачислено", getu("f1") == f1_before and getu("r1")["vld_bonus"] == 25,
+      (getu("f1"), getu("r1")))
 
 # ---- 15. профиль: rate 0.05, earned из бонусных referral-проводок
 with app.app_context():                        # старая 1%-проводка (основной карман) в earned не входит

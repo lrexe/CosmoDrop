@@ -106,12 +106,13 @@ def _valid_ip(value):
 
 
 def client_ip():
-    """Адрес игрока. X-Forwarded-For (первое значение) доверяем ТОЛЬКО если запрос пришёл
-    от локального прокси (127.0.0.1 / ::1): с чужого адреса этот заголовок подделывается кем угодно."""
+    """Адрес игрока. X-Forwarded-For доверяем ТОЛЬКО если запрос пришёл от локального прокси
+    (127.0.0.1 / ::1), и берём САМОЕ ПРАВОЕ значение: его дописал наш единственный прокси-хоп.
+    Всё левее прислал сам клиент — это подделывается кем угодно (обход связывания по IP или чужой IP)."""
     addr = request.remote_addr or ""
     if addr in LOCAL_IPS:
-        first = (request.headers.get("X-Forwarded-For") or "").split(",")[0]
-        addr = _valid_ip(first) or addr
+        last = (request.headers.get("X-Forwarded-For") or "").split(",")[-1]
+        addr = _valid_ip(last) or addr
     return addr[:64] or None
 
 
