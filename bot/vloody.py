@@ -43,6 +43,7 @@ from bot.giftart import SLUG_RE
 from bot.engine import gen_referral_code, level_from_xp, cum_xp
 from bot.auth import (
     BOT_TOKEN, DEMO_MODE, RELAY_SECRET, ADMIN_SECRET, clean_text, service_auth,
+    client_ip, current_identity, is_local_ip,
 )
 
 vloody_bp = Blueprint("vloody_api", __name__)
@@ -50,7 +51,9 @@ log = logging.getLogger("vloody")
 
 # ------------------------------------------------------------------ экономика
 COMMISSION_RATE = 0.045         # платформа берёт 4.5% банка, организатор — остальное
-REF_RATE = 0.01                 # рефереру — 1% ставок друга (из комиссии платформы)
+# бонусы к депозитам — в промилле, floor, в бонусный карман той же валюты (только на ставки):
+DEPOSIT_BONUS_PERMILLE = {"VLD": 0, "VDT": 50}   # TON-пополнение +5%, Stars — без бонуса
+REF_PERMILLE = 50               # пригласившему — 5% каждого настоящего пополнения друга
 # Две независимые валюты: VLD (1 Star = 1 VLD) и VDT (1 TON = 1 VDT, хранится в милли-VDT).
 # Ни один путь не меняет VLD на VDT и обратно. Комиссии — в промилле, округление вниз (целочисленно).
 TRANSFER_MIN = {"VLD": 150, "VDT": 1500}
@@ -247,6 +250,123 @@ def fee_floor(amount, permille):
     return amount * permille // 1000
 
 
+def _add_deposited(user, cur, delta):
+    """Атомарно прибавляет delta к счётчику настоящих пополнений <cur>_deposited."""
+    mover(cur)
+    name = f"{cur.lower()}_deposited"
+    db.session.flush()
+    db.session.execute(db.update(User).where(User.id == user.id)
+                       .values({name: db.func.coalesce(getattr(User, name), 0) + delta})
+                       .execution_options(synchronize_session=False))
+    db.session.expire(user, [name])
+
+
+def credit_deposit(user, cur, amount, ref, title):
+    """Единая точка зачисления НАСТОЯЩЕГО пополнения (Stars successful_payment, TON из блокчейна).
+
+    Основной += amount (kind deposit, ref), <cur>_deposited += amount (база отыгрыша), бонус к TON
+    (kind deposit_bonus, ref <ref>:bonus) и 5% пригласившему (kind referral, ref <ref>:ref) — бонусным
+    карманом. Все ref уникальны в БД: повтор того же платежа/хеша падает на commit целиком (IntegrityError),
+    поэтому ни бонус, ни рефералка не начислятся дважды. Демо-пополнения сюда НЕ ходят: игрушечные
+    деньги не должны чеканить бонусы и рефералку и не считаются депозитом для отыгрыша.
+    """
+    pay = mover(cur)
+    if not ref:
+        raise ValueError("У депозита должен быть уникальный ref")
+    if amount <= 0:
+        return
+    lock(user)
+    pay(user, amount, "deposit", title, ref=ref)
+    _add_deposited(user, cur, amount)
+    bonus = fee_floor(amount, DEPOSIT_BONUS_PERMILLE[cur])
+    if bonus > 0:
+        pay(user, bonus, "deposit_bonus", f"Бонус +{DEPOSIT_BONUS_PERMILLE[cur] / 10:g}% к пополнению",
+            ref=f"{ref}:bonus", bucket="bonus")
+    _deposit_referral(user, cur, amount, ref)
+
+
+def _deposit_referral(friend, cur, amount, ref):
+    """5% (floor) пополнения друга — пригласившему в бонусный карман той же валюты.
+
+    Не начисляется забаненному пригласившему и если аккаунты связаны по IP/отпечатку
+    (сама реферальная связь, разумеется, не в счёт).
+    """
+    reward = fee_floor(amount, REF_PERMILLE)
+    if reward <= 0 or not friend.referred_by:
+        return 0
+    referrer = User.query.filter_by(telegram_id=friend.referred_by).first()
+    if referrer is None or referrer.id == friend.id or referrer.is_banned or linked_by_device(friend, referrer):
+        return 0
+    lock(referrer)
+    mover(cur)(referrer, reward, "referral", f"Реферал {display_name(friend)} · пополнение",
+               ref=f"{ref}:ref", bucket="bonus")
+    if cur == "VLD":                                  # старая VLD-статистика для админки
+        referrer.referral_earned = (referrer.referral_earned or 0) + reward
+    return reward
+
+
+# ------------------------------------------------------------------ связанные аккаунты
+def _public_ips(u):
+    return {ip for ip in (u.reg_ip, u.last_ip) if not is_local_ip(ip)}
+
+
+def linked_by_device(a, b):
+    """Совпадает непустой не-локальный IP (reg/last — любой с любым) или непустой отпечаток устройства."""
+    if a is None or b is None:
+        return False
+    if a.id is not None and a.id == b.id:
+        return True
+    if _public_ips(a) & _public_ips(b):
+        return True
+    return bool(a.device_fp) and a.device_fp == b.device_fp
+
+
+def linked(a, b):
+    """Связанные аккаунты: IP/отпечаток (linked_by_device) или реферальная связь в любую сторону."""
+    if linked_by_device(a, b):
+        return True
+    if a is None or b is None:
+        return False
+    return bool((a.referred_by and a.referred_by == b.telegram_id)
+                or (b.referred_by and b.referred_by == a.telegram_id))
+
+
+# ------------------------------------------------------------------ IP и отпечаток устройства
+DEVICE_FP_RE = re.compile(r"^[0-9a-f]{16,64}$")
+IDENT_EVERY = 60.0                # пишем IP/отпечаток игрока не чаще раза в минуту
+# троттлинг в памяти процесса (user.id -> monotonic): без лишней колонки; после рестарта или в другом
+# воркере — просто ещё одна запись, это безвредно. Пишем, только если что-то реально изменилось.
+_ident_seen = {}
+
+
+def capture_identity(user):
+    """reg_ip — один раз (первый не-локальный), last_ip — последний не-локальный, device_fp — из X-Device-Fp."""
+    t = time.monotonic()
+    last = _ident_seen.get(user.id)
+    if last is not None and t - last < IDENT_EVERY:
+        return False
+    _ident_seen[user.id] = t
+    if len(_ident_seen) > 20000:
+        for k in [k for k, v in _ident_seen.items() if t - v >= IDENT_EVERY]:
+            _ident_seen.pop(k, None)
+    ip = client_ip()
+    fp = (request.headers.get("X-Device-Fp") or "").strip()
+    changed = {}
+    if not is_local_ip(ip):
+        if is_local_ip(user.reg_ip):
+            changed["reg_ip"] = ip
+        if user.last_ip != ip:
+            changed["last_ip"] = ip
+    if DEVICE_FP_RE.fullmatch(fp) and user.device_fp != fp:
+        changed["device_fp"] = fp
+    if not changed:
+        return False
+    for k, v in changed.items():
+        setattr(user, k, v)
+    db.session.commit()
+    return True
+
+
 def clean_currency(raw, default="VLD"):
     """Валюта из тела запроса: только из белого списка, иначе None."""
     cur = default if raw is None or raw == "" else raw
@@ -323,22 +443,7 @@ def _finish(pool, winner_id, result):
         if pool.currency == "VLD":             # статистика заработка ведётся в VLD
             organizer.total_earned = (organizer.total_earned or 0) + payout
 
-    # реферальные — из комиссии платформы, не из кармана
-    per_user = {}
-    for e in entries:
-        per_user[e.user_id] = per_user.get(e.user_id, 0) + e.amount
-    for uid, total in per_user.items():
-        staker = db.session.get(User, uid)
-        bonus = int(total * REF_RATE)
-        if not staker or not staker.referred_by or bonus <= 0 or bonus > commission:
-            continue
-        referrer = User.query.filter_by(telegram_id=staker.referred_by).first()
-        if referrer and not referrer.is_banned:
-            pay(lock(referrer), bonus, "referral", f"Реферал {display_name(staker)} · раунд #{pool.id}")
-            if pool.currency == "VLD":
-                referrer.referral_earned = (referrer.referral_earned or 0) + bonus
-            commission -= bonus
-
+    # рефералки со ставок больше нет (этап 2): пригласившему — 5% с пополнений друга, см. credit_deposit
     pool.commission = commission
     # ref уникален в БД: вторая комиссия по тому же раунду физически не запишется
     pay(None, commission, "commission", f"Комиссия раунда #{pool.id}", ref=pool_ref(pool, "commission"))
@@ -447,6 +552,24 @@ def settle_due():
 @vloody_bp.before_request
 def _auto_settle():
     settle_due()
+
+
+IDENT_SKIP = ("/api/relay/", "/api/admin/", "/api/telegram_payment")    # служебные маршруты и вебхук
+
+
+@vloody_bp.before_request
+def _capture_identity():
+    if not request.path.startswith("/api/") or request.path.startswith(IDENT_SKIP):
+        return
+    if current_identity() is None:                # не авторизован — guard_api уже ответил 401
+        return
+    try:
+        user = me()
+        if user is not None:
+            capture_identity(user)
+    except Exception:                             # сбой учёта IP не должен ломать запрос игрока
+        db.session.rollback()
+        log.exception("capture_identity failed")
 
 
 @vloody_bp.after_request
@@ -965,7 +1088,8 @@ def profile_dict(user):
         PayoutRequest.user_id == user.id, PayoutRequest.status == "paid").group_by(cur_col).all())
     ref_col = db.func.coalesce(LedgerTx.currency, "VLD")
     ref_earned = dict(db.session.query(ref_col, db.func.sum(LedgerTx.amount)).filter(
-        LedgerTx.user_id == user.id, LedgerTx.kind == "referral").group_by(ref_col).all())
+        LedgerTx.user_id == user.id, LedgerTx.kind == "referral",
+        LedgerTx.bucket == "bonus").group_by(ref_col).all())
     return {
         "telegram_id": user.telegram_id, "name": user.first_name or "Игрок",
         "username": user.username, "avatar": user.avatar, "photo": user.photo,
@@ -986,8 +1110,8 @@ def profile_dict(user):
         "referral": {
             "code": user.referral_code,
             "invited": User.query.filter_by(referred_by=user.telegram_id).count(),
-            "earned": {c: int(ref_earned.get(c) or 0) for c in CURRENCIES},     # из журнала, в обеих валютах
-            "rate": REF_RATE,
+            "earned": {c: int(ref_earned.get(c) or 0) for c in CURRENCIES},     # бонусные referral из журнала
+            "rate": REF_PERMILLE / 1000,           # 5% каждого пополнения друга — бонусом
         },
         "demo": DEMO_MODE,
         "limits": {
@@ -1295,6 +1419,7 @@ def topup():
 
     vld = stars_to_vld(stars)
     if DEMO_MODE:
+        # демо-деньги — только в основной: без deposited, без бонуса и рефералки (не credit_deposit)
         move_vld(lock(user), vld, "deposit", f"Демо-пополнение · {stars} Stars")
         db.session.commit()
         return jsonify({"credited": vld, "balance": user.stars_balance})
@@ -1317,13 +1442,20 @@ def nano_to_vdt(nano):
     return int(nano) // NANO_PER_MILLI
 
 
-def _credit_ton(dep, nano, tx_hash):
-    """TON зачисляется только в VDT. ref ton:<hash> уникален — одна транзакция не зачтётся дважды."""
+def _credit_ton(dep, nano, tx_hash, demo=False):
+    """TON зачисляется только в VDT. ref ton:<hash> уникален — одна транзакция не зачтётся дважды.
+
+    Настоящий перевод — через credit_deposit (+5% бонусом, deposited, рефералка).
+    Демо-оплата — только основной карман, без бонусов и без учёта в отыгрыше.
+    """
     user = db.session.get(User, dep.user_id)
     milli = nano_to_vdt(nano)
     dep.status, dep.amount_nano, dep.vld = "credited", nano, milli
     dep.tx_hash, dep.credited_at = tx_hash, now()
-    move_vdt(lock(user), milli, "deposit", f"Пополнение {nano / 1e9:g} TON", ref=f"ton:{tx_hash}")
+    if demo:
+        move_vdt(lock(user), milli, "deposit", f"Демо-пополнение {nano / 1e9:g} TON", ref=f"ton:{tx_hash}")
+    else:
+        credit_deposit(user, "VDT", milli, f"ton:{tx_hash}", f"Пополнение {nano / 1e9:g} TON")
 
 
 def _tx_comment(msg):
@@ -1449,7 +1581,7 @@ def ton_demo_pay():
         nano = 0
     if not dep or nano < TON_MIN_DEPOSIT_NANO or nano > 10**14:
         return err("Пополнение не найдено", 404)
-    _credit_ton(dep, nano, "demo-" + secrets.token_hex(8))
+    _credit_ton(dep, nano, "demo-" + secrets.token_hex(8), demo=True)
     db.session.commit()
     return jsonify({"status": "credited", "credited": dep.vld, "currency": "VDT",
                     "balance": user.stars_balance, "balances": {"VLD": user.stars_balance or 0,
@@ -1477,7 +1609,8 @@ HELP_TEXT = (
     "🎁 Подарки — принимаются уникальные (NFT) подарки. Отправь их аккаунту-хранителю "
     "(инструкция — в боте хранителя, команда /start). Подарок появится в Профиле → Инвентарь.\n\n"
     "🎯 Раунд — подарок лежит у хранителя, игроки делают ставки. Комиссия платформы — 4.5% с банка, запуск раунда — 0.1 VDT. Раунд живёт до 6 часов; если игроков меньше двух (или сейф не вскрыт) — ставки возвращаются.\n\n"
-    "👥 Друзья — приглашай по реферальной ссылке из Профиля и получай процент с комиссии.\n\n"
+    "👥 Друзья — приглашай по реферальной ссылке из Профиля: 5% от каждого пополнения друга — "
+    "тебе бонусом на ставки.\n\n"
     "Вопросы по честности — /fair"
 )
 
@@ -1579,7 +1712,7 @@ def handle_payment_update(update):
     if not user:
         return {"status": "user_not_found"}
     vld = stars_to_vld(stars)
-    move_vld(lock(user), vld, "deposit", f"Пополнение · {stars} Telegram Stars", ref=charge)
+    credit_deposit(user, "VLD", vld, charge, f"Пополнение · {stars} Telegram Stars")
     try:
         db.session.commit()
     except IntegrityError:                            # тот же платёж параллельно уже зачислен

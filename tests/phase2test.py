@@ -1,4 +1,5 @@
-"""Этап 2, задача 1: бонусный и основной карманы, ставка «сначала бонус», счётчики отыгрыша, возвраты."""
+"""Этап 2: задача 1 — бонусный и основной карманы, ставка «сначала бонус», отыгрыш, возвраты;
+задача 2 — депозиты, +5% к TON, рефералка 5% от депозитов, IP и отпечаток устройства."""
 import hashlib, hmac, json, os, sys, time
 from urllib.parse import urlencode
 
@@ -234,6 +235,275 @@ check("profile.balances — только основной", p.get("balances") ==
 check("profile.bonus", p.get("bonus") == {"VLD": 30, "VDT": 250}, p.get("bonus"))
 check("profile.wager", p.get("wager") == {"VLD": {"deposited": 300, "wagered": 120, "left": 180},
                                           "VDT": {"deposited": 2000, "wagered": 2500, "left": 0}}, p.get("wager"))
+
+# ================================================================== ЗАДАЧА 2: депозиты, +5% TON, рефералка, IP/отпечаток
+from models import TonDeposit                                  # noqa: E402
+IDS.update({"r1": 990002101, "f1": 990002102, "s1": 990002103, "s2": 990002104, "x1": 990002105})
+T2_REFS = []          # точные ref всех депозитных проводок задачи 2 — для уборки
+
+
+def ip_hdr(who, ip=None, fp=None):
+    h = hdr(who)
+    if ip:
+        h["X-Forwarded-For"] = ip
+    if fp is not None:
+        h["X-Device-Fp"] = fp
+    return h
+
+
+def ident(who):
+    with app.app_context():
+        x = User.query.filter_by(telegram_id=IDS[who]).first()
+        return (x.reg_ip, x.last_ip, x.device_fp)
+
+
+def fresh_ident():
+    getattr(vloody, "_ident_seen", {}).clear()     # снимаем поминутный троттлинг между шагами теста
+
+
+def stars_pay(who, stars, charge):
+    T2_REFS.extend([charge, charge + ":bonus", charge + ":ref"])
+    with app.app_context():
+        return vloody.handle_payment_update({"message": {
+            "from": {"id": IDS[who]}, "chat": {"id": IDS[who], "type": "private"},
+            "successful_payment": {"currency": "XTR", "total_amount": stars,
+                                   "telegram_payment_charge_id": charge}}})
+
+
+def ton_pay(who, nano, tx_hash):
+    T2_REFS.extend([f"ton:{tx_hash}", f"ton:{tx_hash}:bonus", f"ton:{tx_hash}:ref"])
+    with app.app_context():
+        dep = TonDeposit(user_id=uid(who), comment="p2t" + os.urandom(6).hex(), created_at=vloody.now())
+        db.session.add(dep)
+        db.session.flush()
+        try:
+            vloody._credit_ton(dep, nano, tx_hash)
+            db.session.commit()
+            return True
+        except Exception as e:                     # noqa: BLE001 — повтор того же хеша
+            db.session.rollback()
+            return type(e).__name__
+
+
+def rows(who, **flt):
+    with app.app_context():
+        return [(x.kind, x.bucket, x.amount, x.currency, x.ref)
+                for x in LedgerTx.query.filter_by(user_id=uid(who), **flt).order_by(LedgerTx.id).all()]
+
+
+RUN = str(time.time_ns())
+
+# ---- 9. client_ip: X-Forwarded-For только от локального прокси
+with app.test_request_context("/api/profile", environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                              headers={"X-Forwarded-For": "203.0.113.7, 10.0.0.1"}):
+    check("XFF от 127.0.0.1: берём первый адрес", vloody.client_ip() == "203.0.113.7", vloody.client_ip())
+with app.test_request_context("/api/profile", environ_base={"REMOTE_ADDR": "::1"},
+                              headers={"X-Forwarded-For": "2001:db8::5"}):
+    check("XFF от ::1: берём первый адрес", vloody.client_ip() == "2001:db8::5", vloody.client_ip())
+with app.test_request_context("/api/profile", environ_base={"REMOTE_ADDR": "198.51.100.9"},
+                              headers={"X-Forwarded-For": "203.0.113.7"}):
+    check("XFF не от локального прокси игнорируется", vloody.client_ip() == "198.51.100.9", vloody.client_ip())
+with app.test_request_context("/api/profile", environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                              headers={"X-Forwarded-For": "<script>"}):
+    check("мусор в XFF — остаётся адрес прокси", vloody.client_ip() == "127.0.0.1", vloody.client_ip())
+check("локальные/пустые адреса — «локальные»",
+      all(vloody.is_local_ip(x) for x in ("127.0.0.1", "::1", "", None)) and not vloody.is_local_ip("203.0.113.7"))
+
+# ---- 10. фиксация IP/отпечатка в before_request
+fresh_ident()
+c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.10", "a" * 32))
+check("новый игрок: reg_ip и last_ip — из XFF, отпечаток сохранён",
+      ident("r1") == ("203.0.113.10", "203.0.113.10", "a" * 32), ident("r1"))
+c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.11", "b" * 32))
+check("в течение минуты повторно не пишем", ident("r1") == ("203.0.113.10", "203.0.113.10", "a" * 32), ident("r1"))
+fresh_ident()
+c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.11", "b" * 32))
+check("через минуту: last_ip и отпечаток обновлены, reg_ip — первый",
+      ident("r1") == ("203.0.113.10", "203.0.113.11", "b" * 32), ident("r1"))
+fresh_ident()
+c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.11", "NOT-HEX!"))
+check("невалидный отпечаток игнорируется", ident("r1")[2] == "b" * 32, ident("r1"))
+fresh_ident()
+c.get("/api/profile", headers=ip_hdr("r1", None, "c" * 70))
+check("слишком длинный отпечаток игнорируется", ident("r1")[2] == "b" * 32, ident("r1"))
+fresh_ident()
+c.get("/api/profile", headers=ip_hdr("r1", None))
+check("запрос без XFF (локальный адрес) не затирает last_ip", ident("r1")[1] == "203.0.113.11", ident("r1"))
+fresh_ident()
+c.get("/api/admin/payouts", headers={**ADMIN, **ip_hdr("r1", "203.0.113.99")})
+check("служебные маршруты не трогают IP игроков", ident("r1")[1] == "203.0.113.11", ident("r1"))
+
+for who, ip, fp in (("f1", "203.0.113.20", "d" * 32), ("s1", "203.0.113.30", "e" * 32),
+                    ("s2", "203.0.113.40", "b" * 32),      # отпечаток как у r1
+                    ("x1", "203.0.113.50", "f" * 32)):
+    fresh_ident()
+    c.get("/api/profile", headers=ip_hdr(who, ip, fp))
+check("игроки задачи 2 созданы с разными IP", ident("f1")[0] == "203.0.113.20" and ident("s2")[2] == "b" * 32,
+      (ident("f1"), ident("s2")))
+
+
+# ---- 11. linked / linked_by_device
+def U(**kw):
+    base = {"id": 1, "telegram_id": 1, "referred_by": None, "reg_ip": None, "last_ip": None, "device_fp": None}
+    base.update(kw)
+    return User(**base)
+
+
+check("общий публичный reg_ip ↔ last_ip — связаны",
+      vloody.linked(U(reg_ip="203.0.113.1"), U(id=2, telegram_id=2, last_ip="203.0.113.1")))
+check("оба с 127.0.0.1/::1 — не связаны",
+      not vloody.linked(U(reg_ip="127.0.0.1", last_ip="::1"),
+                        U(id=2, telegram_id=2, reg_ip="127.0.0.1", last_ip="::1")))
+check("общий отпечаток — связаны", vloody.linked(U(device_fp="ab" * 8), U(id=2, telegram_id=2, device_fp="ab" * 8)))
+check("пустые отпечатки и IP — не связаны",
+      not vloody.linked(U(device_fp="", reg_ip=""), U(id=2, telegram_id=2, device_fp="", reg_ip="")))
+a, b = U(telegram_id=11), U(id=2, telegram_id=22, referred_by=11)
+check("реферальная связь — linked в обе стороны", vloody.linked(a, b) and vloody.linked(b, a))
+check("реферальная связь — не linked_by_device", not vloody.linked_by_device(a, b))
+check("разные IP и отпечатки без связи — не связаны",
+      not vloody.linked(U(reg_ip="203.0.113.1", device_fp="ab" * 8),
+                        U(id=2, telegram_id=2, reg_ip="203.0.113.2", device_fp="cd" * 8)))
+
+# ---- 12. Stars: основной +N, без бонуса, deposited +N
+setu("s1")
+res = stars_pay("s1", 100, f"p2t2-s1-{RUN}")
+s = getu("s1")
+check("Stars 100: статус credited", res.get("status") == "credited", res)
+check("Stars 100 → основной +100, бонус 0, deposited +100",
+      (s["stars_balance"], s["vld_bonus"], s["vld_deposited"]) == (100, 0, 100), s)
+res = stars_pay("s1", 100, f"p2t2-s1-{RUN}")
+check("повтор того же платежа — duplicate, ничего не изменилось",
+      res.get("status") == "duplicate" and getu("s1") == s, (res, getu("s1")))
+
+# ---- 13. TON: 2 TON → основной +2000, бонус +100, deposited +2000
+setu("s1")
+h = f"p2t2hash-s1-{RUN}"
+check("TON 2 зачислен", ton_pay("s1", 2 * 10**9, h) is True)
+s = getu("s1")
+check("TON 2 → основной +2000, бонус VDT +100, vdt_deposited +2000; VLD не тронут",
+      (s["vdt_balance"], s["vdt_bonus"], s["vdt_deposited"], s["stars_balance"], s["vld_bonus"], s["vld_deposited"])
+      == (2000, 100, 2000, 0, 0, 0), s)
+check("проводки TON: deposit main +2000 и deposit_bonus bonus +100",
+      [x for x in rows("s1") if x[4] and x[4].startswith(f"ton:{h}")]
+      == [("deposit", "main", 2000, "VDT", f"ton:{h}"), ("deposit_bonus", "bonus", 100, "VDT", f"ton:{h}:bonus")],
+      rows("s1"))
+check("повтор того же хеша — отказ, ничего не изменилось",
+      ton_pay("s1", 2 * 10**9, h) is not True and getu("s1") == s, getu("s1"))
+setu("s1")
+ton_pay("s1", 999_999_999, f"p2t2hash-s1b-{RUN}")
+s = getu("s1")
+check("TON 0.999999999 → основной 999, бонус floor(5%) = 49", (s["vdt_balance"], s["vdt_bonus"]) == (999, 49), s)
+
+# ---- 14. рефералка: 5% депозита друга — бонусом пригласившему, один раз
+with app.app_context():
+    for who in ("f1", "s2"):
+        User.query.filter_by(telegram_id=IDS[who]).first().referred_by = IDS["r1"]
+    db.session.commit()
+setu("r1")
+setu("f1")
+ch = f"p2t2-f1-{RUN}"
+stars_pay("f1", 200, ch)
+s = getu("r1")
+check("друг пополнил 200 Stars → пригласившему vld_bonus +10, основной не тронут",
+      (s["vld_bonus"], s["stars_balance"], s["vld_deposited"]) == (10, 0, 0), s)
+check("проводка referral: бонусный карман, ref <charge>:ref",
+      rows("r1", kind="referral") == [("referral", "bonus", 10, "VLD", ch + ":ref")], rows("r1", kind="referral"))
+check("сам друг получил 200 без бонуса (Stars)", (getu("f1")["stars_balance"], getu("f1")["vld_bonus"]) == (200, 0),
+      getu("f1"))
+res = stars_pay("f1", 200, ch)
+check("повтор платежа друга — рефералка не начислена второй раз",
+      res.get("status") == "duplicate" and getu("r1")["vld_bonus"] == 10, (res, getu("r1")))
+with app.app_context():
+    check("referral-проводка по этому платежу ровно одна", LedgerTx.query.filter_by(ref=ch + ":ref").count() == 1)
+hf = f"p2t2hash-f1-{RUN}"
+ton_pay("f1", 2 * 10**9, hf)
+s = getu("r1")
+check("друг пополнил 2 TON → пригласившему vdt_bonus +100", (s["vdt_bonus"], s["vdt_balance"]) == (100, 0), s)
+check("друг сам получил свои +5% к TON", (getu("f1")["vdt_balance"], getu("f1")["vdt_bonus"]) == (2000, 100), getu("f1"))
+check("повтор TON-хеша друга — рефералка не второй раз",
+      ton_pay("f1", 2 * 10**9, hf) is not True and getu("r1")["vdt_bonus"] == 100, getu("r1"))
+
+# связанные по отпечатку (s2 с тем же fp, что у r1) — рефералки нет
+stars_pay("s2", 200, f"p2t2-s2-{RUN}")
+check("тот же отпечаток → рефералки нет", getu("r1")["vld_bonus"] == 10 and getu("s2")["stars_balance"] == 200,
+      (getu("r1"), getu("s2")))
+# связанные по IP: f1 зашёл с IP пригласившего
+fresh_ident()
+c.get("/api/profile", headers=ip_hdr("f1", "203.0.113.11", "d" * 32))
+check("f1 теперь с IP r1", ident("f1")[1] == "203.0.113.11", ident("f1"))
+stars_pay("f1", 200, f"p2t2-f1b-{RUN}")
+check("тот же IP → рефералки нет", getu("r1")["vld_bonus"] == 10, getu("r1"))
+fresh_ident()
+c.get("/api/profile", headers=ip_hdr("f1", "203.0.113.21", "d" * 32))   # last_ip сменился, reg_ip — свой
+# забаненный пригласивший — рефералки нет
+with app.app_context():
+    User.query.filter_by(telegram_id=IDS["r1"]).first().is_banned = True
+    db.session.commit()
+stars_pay("f1", 200, f"p2t2-f1c-{RUN}")
+check("пригласивший забанен → рефералки нет", getu("r1")["vld_bonus"] == 10, getu("r1"))
+with app.app_context():
+    User.query.filter_by(telegram_id=IDS["r1"]).first().is_banned = False
+    db.session.commit()
+stars_pay("f1", 300, f"p2t2-f1d-{RUN}")
+check("связи нет, бан снят → снова +5% (300 → +15)", getu("r1")["vld_bonus"] == 25, getu("r1"))
+
+# ---- 15. профиль: rate 0.05, earned из бонусных referral-проводок
+with app.app_context():                        # старая 1%-проводка (основной карман) в earned не входит
+    db.session.add(LedgerTx(user_id=uid("r1"), kind="referral", amount=7, currency="VLD", bucket="main",
+                            title="old", ref=f"p2t2-old-{RUN}"))
+    db.session.commit()
+T2_REFS.append(f"p2t2-old-{RUN}")
+ref = c.get("/api/profile", headers=hdr("r1")).get_json()["referral"]
+check("profile.referral.rate = 0.05", ref.get("rate") == 0.05, ref)
+check("profile.referral.earned — бонусные referral по валютам", ref.get("earned") == {"VLD": 25, "VDT": 100}, ref)
+
+# ---- 16. демо-пополнения не дают бонусов, рефералки и не копят deposited
+setu("r1")
+setu("f1")
+vloody.DEMO_MODE = True
+try:
+    r = c.post("/api/wallet/topup", headers=hdr("f1"), json={"amount": 500})
+    check("демо-пополнение Stars — 200", r.status_code == 200, (r.status_code, r.get_json()))
+    r = c.post("/api/wallet/ton/intent", headers=hdr("f1"), json={"amount_ton": 2})
+    dep_id = (r.get_json() or {}).get("deposit_id")
+    r = c.post("/api/wallet/ton/demo-pay", headers=hdr("f1"), json={"deposit_id": dep_id, "amount_nano": 2 * 10**9})
+    check("демо-оплата TON — 200", r.status_code == 200, (r.status_code, r.get_json()))
+finally:
+    vloody.DEMO_MODE = False
+s = getu("f1")
+check("демо: основной +500 VLD и +2000 VDT, без бонуса и без deposited",
+      (s["stars_balance"], s["vdt_balance"], s["vld_bonus"], s["vdt_bonus"], s["vld_deposited"], s["vdt_deposited"])
+      == (500, 2000, 0, 0, 0, 0), s)
+check("демо: пригласившему ничего", (getu("r1")["vld_bonus"], getu("r1")["vdt_bonus"]) == (0, 0), getu("r1"))
+
+# ---- 17. _finish больше не платит рефералку со ставок
+setu("f1", stars_balance=1000)
+setu("x1", stars_balance=1000)
+before = len(rows("r1", kind="referral"))
+wid = new_pool("wheel", "VLD")
+c.post(f"/api/pools/{wid}/stake", headers=hdr("f1"), json={"amount": 300})
+c.post(f"/api/pools/{wid}/stake", headers=hdr("x1"), json={"amount": 700})
+with app.app_context():
+    pl = db.session.get(Pool, wid)
+    pl.ends_at = vloody.now() - vloody.timedelta(seconds=1)
+    db.session.commit()
+c.get(f"/api/pools/{wid}", headers=hdr("org"))
+with app.app_context():
+    pl = db.session.get(Pool, wid)
+    com = LedgerTx.query.filter_by(ref=vloody.pool_ref(pl, "commission")).first()
+    check("раунд завершён", pl.status == "finished", pl.status)
+    check("комиссия платформы — полные 4.5% (45 из 1000)", com is not None and com.amount == 45 and pl.commission == 45,
+          com and com.amount)
+check("рефералка со ставок друга не начислена",
+      len(rows("r1", kind="referral")) == before and getu("r1")["stars_balance"] == 0, rows("r1", kind="referral"))
+check("REF_RATE 1% со ставок убран", getattr(vloody, "REF_RATE", None) != 0.01)
+
+with app.app_context():
+    LedgerTx.query.filter(LedgerTx.ref.in_(T2_REFS)).delete(synchronize_session=False)
+    TonDeposit.query.filter(TonDeposit.user_id.in_(
+        [x.id for x in User.query.filter(User.telegram_id.in_(list(IDS.values()))).all()])).delete(
+        synchronize_session=False)
+    db.session.commit()
 
 # ================================================================== уборка
 with app.app_context():

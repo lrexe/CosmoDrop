@@ -118,9 +118,18 @@ exp_winner = "@bob" if ticket < 300 else "@cat"
 check("победителя можно пересчитать по seed", f["result"]["ticket"] == ticket and done["winner"]["name"] == exp_winner,
       (ticket, done["winner"]["name"]))
 check("организатор получил 95.5% банка (комиссия 4.5%)", bal("org") == START + 955, bal("org"))
-check("реферер получил 1% ставок друга из комиссии", bal("dan") == START + 7, bal("dan"))
+check("реферер со ставок друга больше ничего не получает (рефералка — только с депозитов)",
+      bal("dan") == START, bal("dan"))
+with app.app_context():
+    _wp = db.session.get(Pool, wheel["id"])
+    _com = LedgerTx.query.filter_by(ref=pool_ref(_wp, "commission")).first()
+    check("комиссия платформы — полные 4.5% банка (45 из 1000)",
+          _com is not None and _com.amount == 45 and _wp.commission == 45, _com and _com.amount)
+    check("проводок referral у реферера нет", LedgerTx.query.filter_by(
+        user_id=User.query.filter_by(telegram_id=IDS["dan"]).first().id, kind="referral").count() == 0)
 ref = get("dan", "/api/profile").get_json()["referral"]
-check("профиль: реферальный доход по валютам из журнала", ref.get("earned") == {"VLD": 7, "VDT": 0}, ref)
+check("профиль: реферальный доход по валютам из журнала, ставка 5%",
+      ref.get("earned") == {"VLD": 0, "VDT": 0} and ref.get("rate") == 0.05, ref)
 win_who = "bob" if exp_winner == "@bob" else "cat"
 gifts = get(win_who, "/api/inventory/gifts").get_json()["gifts"]
 check("подарок в инвентаре победителя", any(g["id"] == g1 and g["status"] == "held" and g["source"] == "win" for g in gifts))

@@ -67,6 +67,12 @@ class User(db.Model):
     is_banned = db.Column(db.Boolean, default=False)
     role = db.Column(db.String(20), default="user")
 
+    # антифрод: IP при регистрации и последний, отпечаток устройства (слабые сигналы «связанных» аккаунтов)
+    reg_ip = db.Column(db.String(64))
+    last_ip = db.Column(db.String(64))
+    device_fp = db.Column(db.String(64))
+    payout_flagged_at = db.Column(db.DateTime)       # стоп-кран выводов: когда аккаунт помечен для админа
+
     case_history = db.relationship("CaseHistory", backref="user", lazy=True, cascade="all, delete-orphan")
     inventory = db.relationship("InventoryItem", backref="user", lazy=True, cascade="all, delete-orphan")
 
@@ -452,7 +458,9 @@ def ensure_columns():
              "users": [("welcome_bonus", "INTEGER DEFAULT 0"), ("vdt_balance", "INTEGER DEFAULT 0"),
                        ("vld_bonus", "INTEGER DEFAULT 0"), ("vdt_bonus", "INTEGER DEFAULT 0"),
                        ("vld_deposited", "INTEGER DEFAULT 0"), ("vld_wagered", "INTEGER DEFAULT 0"),
-                       ("vdt_deposited", "INTEGER DEFAULT 0"), ("vdt_wagered", "INTEGER DEFAULT 0")],
+                       ("vdt_deposited", "INTEGER DEFAULT 0"), ("vdt_wagered", "INTEGER DEFAULT 0"),
+                       ("reg_ip", "VARCHAR(64)"), ("last_ip", "VARCHAR(64)"), ("device_fp", "VARCHAR(64)"),
+                       ("payout_flagged_at", "DATETIME")],
              "ledger": [("currency", "VARCHAR(4) DEFAULT 'VLD'"), ("bucket", "VARCHAR(5) DEFAULT 'main'")],
              "pool_entries": [("bonus_amount", "INTEGER DEFAULT 0")],
              "pools": [("currency", "VARCHAR(4) DEFAULT 'VLD'"), ("channel_id", "INTEGER")]}

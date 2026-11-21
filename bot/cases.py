@@ -15,7 +15,7 @@ from models import db, User, Case, CasePrize, InventoryItem, CaseHistory, gift_i
 from bot.engine import (
     award_xp, bump_daily, gen_referral_code, level_info, RARITY_RANK,
 )
-from bot.auth import current_identity, clean_text, clean_photo_url, DEMO_MODE
+from bot.auth import current_identity, clean_text, clean_photo_url, client_ip, DEMO_MODE
 
 cases_bp = Blueprint("cases_api", __name__)
 
@@ -66,6 +66,8 @@ def get_or_create_user(telegram_id, username=None, first_name=None, photo_url=No
             stars_balance=0,
             referral_code=gen_referral_code(telegram_id),
         )
+        if has_request_context():           # IP первого входа — для поиска связанных аккаунтов
+            user.reg_ip = user.last_ip = client_ip()
         db.session.add(user)
         db.session.commit()
     else:

@@ -12,6 +12,7 @@ CosmoDrop — авторизация и защита API.
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -86,6 +87,32 @@ def current_identity():
                  "first_name": None, "photo_url": None, "demo": True}
     g.cd_identity = ident
     return ident
+
+
+# ------------------------------------------------------------- IP клиента
+LOCAL_IPS = {"127.0.0.1", "::1"}
+
+
+def is_local_ip(ip):
+    """Локальный или пустой адрес: это прокси/туннель на этой же машине, для связывания аккаунтов не годится."""
+    return not ip or ip in LOCAL_IPS
+
+
+def _valid_ip(value):
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except (ValueError, AttributeError):
+        return None
+
+
+def client_ip():
+    """Адрес игрока. X-Forwarded-For (первое значение) доверяем ТОЛЬКО если запрос пришёл
+    от локального прокси (127.0.0.1 / ::1): с чужого адреса этот заголовок подделывается кем угодно."""
+    addr = request.remote_addr or ""
+    if addr in LOCAL_IPS:
+        first = (request.headers.get("X-Forwarded-For") or "").split(",")[0]
+        addr = _valid_ip(first) or addr
+    return addr[:64] or None
 
 
 # ------------------------------------------------------------- санитайзинг
