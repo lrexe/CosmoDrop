@@ -43,7 +43,7 @@ from bot.giftart import SLUG_RE
 from bot.engine import gen_referral_code, level_from_xp, cum_xp
 from bot.auth import (
     BOT_TOKEN, DEMO_MODE, RELAY_SECRET, ADMIN_SECRET, clean_text, service_auth,
-    client_ip, current_identity, is_local_ip,
+    client_ip, current_identity, is_local_ip, is_linkable_ip,
 )
 
 vloody_bp = Blueprint("vloody_api", __name__)
@@ -306,29 +306,46 @@ def _deposit_referral(friend, cur, amount, ref):
 
 
 # ------------------------------------------------------------------ связанные аккаунты
+# Связка — только по надёжным признакам: тот же непустой device_id (случайный id, который Mini App хранит
+# у себя), ИЛИ тот же непустой отпечаток И общий публичный IP. Одинаковый отпечаток бывает у одинаковых
+# телефонов, общий IP — у соседей по Wi-Fi или мобильному CGNAT: по отдельности они никого не связывают.
 def _public_ips(u):
-    return {ip for ip in (u.reg_ip, u.last_ip) if not is_local_ip(ip)}
+    """reg_ip/last_ip игрока, годные для связки: только публичные глобальные (is_linkable_ip)."""
+    return {ip for ip in (u.reg_ip, u.last_ip) if is_linkable_ip(ip)}
+
+
+def _device_signal(a, b):
+    """'device_id' | 'device_fp+ip' | None — какой признак устройства совпал у a и b."""
+    if a is None or b is None:
+        return None
+    if a.id is not None and a.id == b.id:
+        return "same"
+    dev_a = getattr(a, "device_id", None)
+    if dev_a and dev_a == getattr(b, "device_id", None):
+        return "device_id"
+    if a.device_fp and a.device_fp == b.device_fp and _public_ips(a) & _public_ips(b):
+        return "device_fp+ip"
+    return None
+
+
+def link_signal(a, b):
+    """Почему a и b связаны: 'device_id', 'device_fp+ip', 'referral' (в любую сторону) или None."""
+    sig = _device_signal(a, b)
+    if sig or a is None or b is None:
+        return sig
+    if (a.referred_by and a.referred_by == b.telegram_id) or (b.referred_by and b.referred_by == a.telegram_id):
+        return "referral"
+    return None
 
 
 def linked_by_device(a, b):
-    """Совпадает непустой не-локальный IP (reg/last — любой с любым) или непустой отпечаток устройства."""
-    if a is None or b is None:
-        return False
-    if a.id is not None and a.id == b.id:
-        return True
-    if _public_ips(a) & _public_ips(b):
-        return True
-    return bool(a.device_fp) and a.device_fp == b.device_fp
+    """Одно устройство: тот же device_id или отпечаток + общий публичный IP (рефералка не в счёт)."""
+    return _device_signal(a, b) is not None
 
 
 def linked(a, b):
-    """Связанные аккаунты: IP/отпечаток (linked_by_device) или реферальная связь в любую сторону."""
-    if linked_by_device(a, b):
-        return True
-    if a is None or b is None:
-        return False
-    return bool((a.referred_by and a.referred_by == b.telegram_id)
-                or (b.referred_by and b.referred_by == a.telegram_id))
+    """Связанные аккаунты: одно устройство (linked_by_device) или реферальная связь в любую сторону."""
+    return link_signal(a, b) is not None
 
 
 LINKED_MAX = 10
@@ -337,11 +354,12 @@ LINKED_MAX = 10
 def linked_accounts(u, limit=LINKED_MAX):
     """До limit связанных с u аккаунтов для админки — одним ограниченным запросом (те же правила, что linked)."""
     conds = [User.referred_by == u.telegram_id]
-    ips = sorted(_public_ips(u))
-    if ips:
-        conds += [User.reg_ip.in_(ips), User.last_ip.in_(ips)]
-    if u.device_fp:
-        conds.append(User.device_fp == u.device_fp)
+    if u.device_id:
+        conds.append(User.device_id == u.device_id)
+    ips = sorted(_public_ips(u))                   # только публичные адреса — совпадение строк их и сохраняет
+    if ips and u.device_fp:
+        conds.append(db.and_(User.device_fp == u.device_fp,
+                             db.or_(User.reg_ip.in_(ips), User.last_ip.in_(ips))))
     if u.referred_by:
         conds.append(User.telegram_id == u.referred_by)
     rows = (User.query.filter(User.id != u.id, db.or_(*conds))
@@ -398,6 +416,7 @@ def payout_burst_ok(user):
 
 # ------------------------------------------------------------------ IP и отпечаток устройства
 DEVICE_FP_RE = re.compile(r"^[0-9a-f]{16,64}$")
+DEVICE_ID_RE = re.compile(r"^[0-9a-f]{32}$")      # X-Device-Id: 16 случайных байт, хранятся в Mini App
 IDENT_EVERY = 60.0                # пишем IP/отпечаток игрока не чаще раза в минуту
 # троттлинг в памяти процесса (telegram_id -> monotonic): без лишней колонки; после рестарта или в другом
 # воркере — просто ещё одна запись, это безвредно. Пишем, только если что-то реально изменилось.
@@ -410,9 +429,10 @@ def _ident_throttled(telegram_id):
 
 
 def capture_identity(user):
-    """reg_ip — один раз (первый не-локальный), last_ip — последний не-локальный, device_fp — из X-Device-Fp.
+    """reg_ip — один раз (первый не-локальный), last_ip — последний не-локальный, device_fp — из X-Device-Fp,
+    device_id — из X-Device-Id.
 
-    Троттлинг (по telegram_id) запускается только когда в запросе есть годный IP или отпечаток:
+    Троттлинг (по telegram_id) запускается только когда в запросе есть годный IP, отпечаток или id устройства:
     запрос без них не блокирует фиксацию на минуту.
     """
     if _ident_throttled(user.telegram_id):
@@ -420,7 +440,9 @@ def capture_identity(user):
     ip = client_ip()
     fp = (request.headers.get("X-Device-Fp") or "").strip()
     fp_ok = bool(DEVICE_FP_RE.fullmatch(fp))
-    if is_local_ip(ip) and not fp_ok:
+    dev = (request.headers.get("X-Device-Id") or "").strip()
+    dev_ok = bool(DEVICE_ID_RE.fullmatch(dev))
+    if is_local_ip(ip) and not fp_ok and not dev_ok:
         return False
     t = time.monotonic()
     _ident_seen[user.telegram_id] = t
@@ -435,6 +457,8 @@ def capture_identity(user):
             changed["last_ip"] = ip
     if fp_ok and user.device_fp != fp:
         changed["device_fp"] = fp
+    if dev_ok and user.device_id != dev:
+        changed["device_id"] = dev
     if not changed:
         return False
     for k, v in changed.items():
@@ -1052,7 +1076,12 @@ def _stake_guard(pool_id, mode):
         return None, None, err("Доступ заблокирован", 403)
     if pool.organizer_id == user.id:
         return None, None, err("Организатор не может участвовать в своём раунде", 400)
-    if linked(user, db.session.get(User, pool.organizer_id)):
+    organizer = db.session.get(User, pool.organizer_id)
+    signal = link_signal(user, organizer)
+    if signal:
+        # владелец видит в логе, по какому признаку отказали, — чтобы замечать ложные срабатывания
+        log.info("linked stake refused: player %s -> organizer %s, pool %s, signal %s",
+                 user.telegram_id, organizer.telegram_id, pool.id, signal)
         return None, None, err("Нельзя ставить в раунде связанного аккаунта", 400)
     return lock(user), pool, None
 
@@ -2203,7 +2232,8 @@ def admin_user(tid):
             GiftItem.owner_id == u.id, GiftItem.status != "withdrawn").all()],
         "ledger": [r.to_dict() for r in ledger],
         "bonus": bonuses(u), "wager": {c: _wager(u, c) for c in CURRENCIES},
-        "reg_ip": u.reg_ip, "last_ip": u.last_ip, "device_fp": u.device_fp, **_risk_fields(u),
+        "reg_ip": u.reg_ip, "last_ip": u.last_ip, "device_fp": u.device_fp, "device_id": u.device_id,
+        **_risk_fields(u),
     })
 
 

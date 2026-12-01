@@ -98,6 +98,24 @@ def is_local_ip(ip):
     return not ip or ip in LOCAL_IPS
 
 
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def is_linkable_ip(ip):
+    """Адрес годится для связки аккаунтов, только если он публичный глобальный.
+
+    Loopback, частные сети, CGNAT (100.64.0.0/10 — за ним тысячи абонентов мобильного оператора),
+    документационные/зарезервированные адреса и мусор не связывают никого.
+    """
+    try:
+        addr = ipaddress.ip_address(str(ip or "").strip())
+    except ValueError:
+        return False
+    if addr.version == 6 and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return addr.is_global and not (addr.version == 4 and addr in _CGNAT)
+
+
 def _valid_ip(value):
     try:
         return str(ipaddress.ip_address(value.strip()))

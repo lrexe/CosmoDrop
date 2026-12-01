@@ -112,24 +112,51 @@
   }
 
   // отпечаток устройства для антифрода (X-Device-Fp): SHA-256 от платформы, экрана, DPR, часового пояса, языка и UA,
-  // считается один раз за загрузку. Нет crypto.subtle (не https) — заголовок просто не отправляется.
+  // считается один раз за загрузку. Экран — min×max сторон, чтобы поворот телефона не менял отпечаток.
+  // Нет crypto.subtle (не https) — заголовок просто не отправляется.
   const deviceFp = (async () => {
     try {
       if (!(window.crypto && window.crypto.subtle && window.TextEncoder)) return "";
       let tz = "";
       try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) {}
-      const src = [tg ? tg.platform : "", screen.width + "x" + screen.height, window.devicePixelRatio, tz,
+      const scr = Math.min(screen.width, screen.height) + "x" + Math.max(screen.width, screen.height);
+      const src = [tg ? tg.platform : "", scr, window.devicePixelRatio, tz,
         navigator.language, navigator.userAgent].join("|");
       const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(src));
       return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
     } catch (e) { return ""; }
   })();
 
+  // стабильный id устройства (X-Device-Id): 16 случайных байт, создаётся один раз и хранится в Telegram
+  // CloudStorage (переживает переустановку клиента) и в localStorage. Читаем сначала CloudStorage, потом localStorage.
+  const DEVICE_ID_KEY = "vl_device_id", DEVICE_ID_RE = /^[0-9a-f]{32}$/;
+  const deviceId = (async () => {
+    const cs = tg && tg.CloudStorage && typeof tg.CloudStorage.getItem === "function" ? tg.CloudStorage : null;
+    const fromCloud = () => new Promise((res) => {
+      if (!cs) { res(""); return; }
+      try { cs.getItem(DEVICE_ID_KEY, (e, v) => res(!e && typeof v === "string" ? v : "")); } catch (e) { res(""); }
+    });
+    let id = await fromCloud();
+    if (!DEVICE_ID_RE.test(id)) {
+      try { id = localStorage.getItem(DEVICE_ID_KEY) || ""; } catch (e) { id = ""; }
+    }
+    if (!DEVICE_ID_RE.test(id)) {
+      if (!(window.crypto && window.crypto.getRandomValues)) return "";
+      id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    }
+    try { localStorage.setItem(DEVICE_ID_KEY, id); } catch (e) {}
+    if (cs) { try { cs.setItem(DEVICE_ID_KEY, id, () => {}); } catch (e) {} }
+    return id;
+  })();
+  // заголовки антифрода никогда не задерживают запрос дольше 300 мс: не успели — уходим без них
+  const quick = (p) => Promise.race([p.catch(() => ""), new Promise((res) => setTimeout(() => res(""), 300))]);
+
   async function api(path, body) {
     const opts = { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json" } };
     if (tg && tg.initData) opts.headers["X-Telegram-Init-Data"] = tg.initData;
-    const fp = await deviceFp;
+    const [fp, did] = await Promise.all([quick(deviceFp), quick(deviceId)]);
     if (fp) opts.headers["X-Device-Fp"] = fp;
+    if (did) opts.headers["X-Device-Id"] = did;
     if (body !== undefined) opts.body = JSON.stringify(body || {});
     const res = await fetch(path, opts);
     let data = null;

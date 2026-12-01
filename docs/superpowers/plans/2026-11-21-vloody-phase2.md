@@ -18,8 +18,8 @@
 - Bonus spendable only on stakes in its currency; never withdrawn, never transferred.
 - Stake debits bonus first. `wagered += main_part`; refund restores each part to its bucket and `wagered -= main_part`.
 - Withdraw/transfer of currency C allowed only when `C_wagered >= C_deposited`; error text: "Сначала отыграй депозит: поставь ещё {fmt_cur(rest)} в раундах".
-- Linked accounts: same non-empty, non-local `reg_ip`/`last_ip`, same non-empty `device_fp`, or a referral link either way. Stake in a round whose organizer is you or linked → 400 "Нельзя ставить в раунде связанного аккаунта".
-- Referral bonus skipped when the friend and referrer are linked by IP/fp (referral link itself obviously excluded from that check).
+- Linked accounts (controller ruling after the final review): same non-empty `device_id` (random 32-hex id the Mini App keeps in Telegram CloudStorage/localStorage, header `X-Device-Id`), OR same non-empty `device_fp` AND a shared linkable IP (`reg_ip`/`last_ip`, public global only: `ipaddress.is_global`, minus CGNAT 100.64.0.0/10), OR a referral link either way. IP alone or fp alone never links. Refused stakes are logged (log.info, both ids + matched signal). Stake in a round whose organizer is you or linked → 400 "Нельзя ставить в раунде связанного аккаунта".
+- Referral bonus skipped when the friend and referrer are the same device (`linked_by_device`: same `device_id`, or same fp + shared linkable IP; referral link itself obviously excluded from that check). `/api/referral/bind` only within 24 h of registration and before any deposit (deposited counters 0, no `deposit` ledger rows), never as a cycle.
 - Stop-crane: 4th payout request within 60 minutes → 429 "Слишком много заявок на вывод — попробуй через час", set `payout_flagged_at`.
 - IP: use the rightmost `X-Forwarded-For` value (the one appended by our single local proxy hop; everything left of it is client-controlled) only when `request.remote_addr` is 127.0.0.1/::1, validated as an IP, else `remote_addr`; fingerprint header `X-Device-Fp` (hex, ≤64 chars, else ignored).
 - Every ledger write keeps a unique ref where the operation can repeat (deposits, referral: `ref:<deposit_ref>`).
@@ -54,8 +54,8 @@
 
 **Interfaces — Produces:**
 - `client_ip() -> str|None`, `capture_identity(user)` (sets reg_ip once, last_ip, device_fp; writes at most once per minute per user).
-- `linked(a: User, b: User) -> bool` (IP/fp/referral, as in Global Constraints) — Task 3 uses it.
-- `credit_deposit(user, cur, amount, ref, title)`: main += amount (kind "deposit"), `<cur>_deposited += amount`, TON bonus 5% (kind "deposit_bonus", bucket bonus, ref `<ref>:bonus`), referral 5% to referrer bonus (kind "referral", bucket bonus, ref `<ref>:ref`) unless linked-by-IP/fp or referrer banned.
+- `linked(a: User, b: User) -> bool` (device_id / fp+linkable IP / referral, as in Global Constraints) — Task 3 uses it; `link_signal(a, b)` names the matched signal.
+- `credit_deposit(user, cur, amount, ref, title)`: main += amount (kind "deposit"), `<cur>_deposited += amount`, TON bonus 5% (kind "deposit_bonus", bucket bonus, ref `<ref>:bonus`), referral 5% to referrer bonus (kind "referral", bucket bonus, ref `<ref>:ref`) unless same device (`linked_by_device`) or referrer banned; friend and referrer locked in id order.
 - `profile_dict.referral`: `rate` 0.05, `earned` per currency from ledger kind referral (bonus bucket).
 - [ ] Failing tests: TON 2 TON → main +2000, bonus +100, deposited +2000; Stars 100 → main +100, bonus 0; referral friend Stars 200 → referrer vld_bonus +10 once (replay same charge → no second credit); same IP or same fp → no referral; `_finish` no longer pays any referral; XFF honoured only from 127.0.0.1.
 - [ ] Implement; tests pass; commit `feat: бонус +5% к TON и рефералка 5% от депозитов`.
@@ -65,7 +65,7 @@
 **Files:** `bot/vloody.py` (`payout_request`, `transfer`, `_stake_guard`/stake paths, admin payouts list shows flag), tests including `tests/concurrencytest.py` additions.
 
 **Interfaces — Consumes:** Task 1 counters, Task 2 `linked()`. **Produces:** error texts per Global Constraints; `admin` user/payout rows expose `payout_flagged_at`, `linked_ids` (up to 10).
-- [ ] Failing tests: deposit 300 VLD then payout 275 → 400 wager error; after staking 300 (main) → payout allowed; organizer payout received counts as withdrawable without wager; transfer blocked until wagered; bonus never moves on transfer/payout; stake into linked organizer's round (same fp; same IP; referral link) → 400; 4th payout within an hour → 429 and flag set; concurrent two stakes with bonus+main exactly covering one → one succeeds.
+- [ ] Failing tests: deposit 300 VLD then payout 275 → 400 wager error; after staking 300 (main) → payout allowed; organizer payout received counts as withdrawable without wager; transfer blocked until wagered; bonus never moves on transfer/payout; stake into linked organizer's round (same device_id; same fp + shared public IP; referral link) → 400, while fp-only / IP-only / private-IP matches may stake; 4th payout within an hour → 429 and flag set; concurrent two stakes with bonus+main exactly covering one → one succeeds.
 - [ ] Implement; tests pass; commit `feat: отыгрыш 1x, связанные аккаунты, стоп-кран выводов`.
 
 ### Task 4: Frontend and admin
