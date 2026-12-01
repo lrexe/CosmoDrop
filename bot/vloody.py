@@ -275,29 +275,39 @@ def credit_deposit(user, cur, amount, ref, title):
         raise ValueError("У депозита должен быть уникальный ref")
     if amount <= 0:
         return
-    lock(user)
+    referrer = _referrer_of(user)
+    # друга и пригласившего блокируем в порядке id (как в переводе), иначе встречные депозиты
+    # двух игроков, пригласивших друг друга, могут взаимно заблокироваться в PostgreSQL
+    for u in sorted({x.id: x for x in (user, referrer) if x is not None}.values(), key=lambda x: x.id):
+        lock(u)
     pay(user, amount, "deposit", title, ref=ref)
     _add_deposited(user, cur, amount)
     bonus = fee_floor(amount, DEPOSIT_BONUS_PERMILLE[cur])
     if bonus > 0:
         pay(user, bonus, "deposit_bonus", f"Бонус +{DEPOSIT_BONUS_PERMILLE[cur] / 10:g}% к пополнению",
             ref=f"{ref}:bonus", bucket="bonus")
-    _deposit_referral(user, cur, amount, ref)
+    _deposit_referral(user, referrer, cur, amount, ref)
 
 
-def _deposit_referral(friend, cur, amount, ref):
+def _referrer_of(friend):
+    if not friend.referred_by:
+        return None
+    referrer = User.query.filter_by(telegram_id=friend.referred_by).first()
+    return None if referrer is None or referrer.id == friend.id else referrer
+
+
+def _deposit_referral(friend, referrer, cur, amount, ref):
     """5% (floor) пополнения друга — пригласившему в бонусный карман той же валюты.
 
-    Не начисляется забаненному пригласившему и если аккаунты связаны по IP/отпечатку
-    (сама реферальная связь, разумеется, не в счёт).
+    referrer уже заблокирован вызывающим (credit_deposit). Не начисляется забаненному пригласившему
+    и если это одно устройство (linked_by_device: тот же device_id или отпечаток + общий публичный IP;
+    сама реферальная связь, разумеется, не в счёт).
     """
     reward = fee_floor(amount, REF_PERMILLE)
-    if reward <= 0 or not friend.referred_by:
+    if reward <= 0 or referrer is None:
         return 0
-    referrer = User.query.filter_by(telegram_id=friend.referred_by).first()
-    if referrer is None or referrer.id == friend.id or referrer.is_banned or linked_by_device(friend, referrer):
+    if referrer.is_banned or linked_by_device(friend, referrer):
         return 0
-    lock(referrer)
     mover(cur)(referrer, reward, "referral", f"Реферал {display_name(friend)} · пополнение",
                ref=f"{ref}:ref", bucket="bonus")
     if cur == "VLD":                                  # старая VLD-статистика для админки
@@ -1238,7 +1248,8 @@ def profile_dict(user):
                   "vld_per_ton": 1,           # старый ключ для текущего интерфейса: 1 TON = 1 VDT
                   "ton_min": TON_MIN_DEPOSIT_NANO / 1e9,
                   "ton_enabled": bool(TON_WALLET) or DEMO_MODE,
-                  "ton_bonus": DEPOSIT_BONUS_PERMILLE["VDT"] / 1000},   # +5% к TON — бонусом (подпись в пополнении)
+                  # +5% к TON — бонусом (подпись в пополнении); без кошелька платформы (демо-оплата) бонуса нет
+                  "ton_bonus": DEPOSIT_BONUS_PERMILLE["VDT"] / 1000 if TON_WALLET else 0},
     }
 
 

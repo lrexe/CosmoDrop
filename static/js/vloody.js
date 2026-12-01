@@ -192,6 +192,12 @@
       sb.textContent = `+${n} бонус`; pf.textContent = `+${n} бонус · только на ставки`;
       [tb, sb, pf].forEach((el) => el.classList.toggle("hid", !has));
     });
+    // превью «из бонуса · с баланса» на открытом экране раунда — по новому бонусу
+    const p = state.pool;
+    if (!p || p.status !== "live" || p.is_organizer) return;
+    if (ovStack.includes("stake-modal")) stakeSync();
+    if (p.mode === "auction" && $("sc-auction").classList.contains("on")) aucSplit();
+    if (p.mode === "vault" && $("sc-vault").classList.contains("on")) $("vt-split").textContent = splitText(p.min_stake, curOf(p));
   }
   // ответ ставки/попытки: балансы, бонус и отыгрыш (wagered растёт на часть, списанную с основного баланса)
   function applySpend(r, cur, amount) {
@@ -1347,6 +1353,7 @@
   // карточка отыгрыша: по каждой валюте — сколько депозита уже поставлено в раундах. Без депозита полосы нет.
   function renderWager() {
     const W = state.profile && state.profile.wager; if (!W) return;
+    const done = state.profile.demo ? "В демо вывод отключён" : "Вывод доступен"; // в демо выводов нет вовсе
     $("pf-wager-body").innerHTML = ["VLD", "VDT"].map((cur) => {
       const w = W[cur] || {}, dep = Number(w.deposited) || 0, wag = Number(w.wagered) || 0, left = Math.max(0, Number(w.left) || 0);
       const pct = dep ? Math.max(0, Math.min(100, Math.floor(wag / dep * 100))) : 100, k = cur.toLowerCase();
@@ -1355,7 +1362,7 @@
           <div class="vl-pf-wg-row">${icon(CUR_ICON[cur])}<b class="vl-pf-wg-cur">${cur}</b>
             ${dep ? `<span class="num vl-pf-wg-n">${esc(fmtAmt(Math.min(wag, dep), cur))} / ${esc(fmtCur(dep, cur))}</span>` : ""}</div>
           ${bar}
-          <p class="vl-pf-wg-s${left ? "" : " is-ok"}">${left ? `Отыграй ещё <b class="num">${esc(fmtCur(left, cur))}</b>, чтобы вывести` : "Вывод доступен"}</p>
+          <p class="vl-pf-wg-s${left ? "" : " is-ok"}">${left ? `Отыграй ещё <b class="num">${esc(fmtCur(left, cur))}</b>, чтобы вывести` : done}</p>
         </div>`;
     }).join("");
   }
@@ -1595,7 +1602,8 @@
       c.classList.remove("is-on"); c.setAttribute("aria-pressed", "false");
       c.querySelector(".vl-dlg-preset-vld").textContent = fmt(+c.dataset.v * R.stars_to_vld) + " VLD";
     });
-    $("tt-note").textContent = `1 TON = ${R.ton_to_vdt} VDT · минимум ${R.ton_min} TON · без комиссии · +${pctTxt(tonBonusRate() * 100)}% бонусом`;
+    $("tt-note").textContent = `1 TON = ${R.ton_to_vdt} VDT · минимум ${R.ton_min} TON · без комиссии`
+      + (tonBonusRate() > 0 ? ` · +${pctTxt(tonBonusRate() * 100)}% бонусом` : "");
     $("tt-slider").min = R.ton_min; $("tt-slider").value = Math.max(1, R.ton_min); $("tt-amount").value = "";
     tonReset(); starsCalc(); tonCalc();
     topupMode(mode === "ton" ? "ton" : "stars");
@@ -1636,7 +1644,7 @@
   // бонус к TON-пополнению (доля, 0.05 = 5%) — из profile.rates; на бонусный карман VDT, только на ставки
   const tonBonusRate = () => {
     const r = state.profile && state.profile.rates && state.profile.rates.ton_bonus;
-    return r == null ? 0.05 : Number(r) || 0;
+    return r == null ? 0 : Number(r) || 0;      // 0 — бонуса нет (например, без TON-кошелька платформы)
   };
   // как fee_floor на сервере: милли-VDT × промилле // 1000
   const tonBonusOf = (milli) => Math.floor(milli * Math.round(tonBonusRate() * 1000) / 1000);
