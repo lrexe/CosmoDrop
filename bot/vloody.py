@@ -1290,6 +1290,11 @@ def profile():
     return jsonify(profile_dict(user))
 
 
+BIND_WINDOW = timedelta(hours=24)
+BIND_LATE = "Пригласившего можно указать только в первые 24 часа и до первого пополнения"
+BIND_CYCLE = "Нельзя пригласить друг друга"
+
+
 @vloody_bp.route("/api/referral/bind", methods=["POST"])
 def referral_bind():
     user = me()
@@ -1299,9 +1304,22 @@ def referral_bind():
     referrer = User.query.filter_by(referral_code=code.upper().replace("REF_", "")).first()
     if not referrer or referrer.id == user.id:
         return jsonify({"bound": False})
+    if referrer.referred_by == user.telegram_id:
+        return err(BIND_CYCLE, 400)
+    # пригласившего указывает только новичок: иначе старый игрок «назначил» бы себе пригласившего
+    # (своего альта) и отдавал ему 5% каждого будущего пополнения
+    if (user.registered_at and user.registered_at < now() - BIND_WINDOW) or not _never_deposited(user):
+        return err(BIND_LATE, 400)
     user.referred_by = referrer.telegram_id
     db.session.commit()
     return jsonify({"bound": True})
+
+
+def _never_deposited(user):
+    """Ни одного пополнения: счётчики настоящих депозитов нулевые и в журнале нет проводок kind=deposit."""
+    if (user.vld_deposited or 0) > 0 or (user.vdt_deposited or 0) > 0:
+        return False
+    return LedgerTx.query.filter_by(user_id=user.id, kind="deposit").first() is None
 
 
 @vloody_bp.route("/api/inventory/gifts", methods=["GET"])
