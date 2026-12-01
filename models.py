@@ -58,7 +58,7 @@ class User(db.Model):
 
     # рефералы
     referral_code = db.Column(db.String(16), unique=True, index=True)
-    referred_by = db.Column(db.BigInteger)
+    referred_by = db.Column(db.BigInteger, index=True)
     referral_earned = db.Column(db.Integer, default=0)
 
     # provably fair
@@ -67,10 +67,12 @@ class User(db.Model):
     is_banned = db.Column(db.Boolean, default=False)
     role = db.Column(db.String(20), default="user")
 
-    # антифрод: IP при регистрации и последний, отпечаток устройства (слабые сигналы «связанных» аккаунтов)
-    reg_ip = db.Column(db.String(64))
-    last_ip = db.Column(db.String(64))
-    device_fp = db.Column(db.String(64))
+    # антифрод: IP при регистрации и последний, отпечаток устройства (слабый сигнал) и случайный id устройства,
+    # который Mini App хранит у себя (X-Device-Id). Связка: тот же device_id ИЛИ отпечаток + общий публичный IP
+    reg_ip = db.Column(db.String(64), index=True)
+    last_ip = db.Column(db.String(64), index=True)
+    device_fp = db.Column(db.String(64), index=True)
+    device_id = db.Column(db.String(64), index=True)
     payout_flagged_at = db.Column(db.DateTime)       # стоп-кран выводов: когда аккаунт помечен для админа
 
     case_history = db.relationship("CaseHistory", backref="user", lazy=True, cascade="all, delete-orphan")
@@ -451,19 +453,34 @@ class TonDeposit(db.Model):
     credited_at = db.Column(db.DateTime)
 
 
+# Мини-миграция для уже существующих баз. DDL — переносимый между SQLite и PostgreSQL
+# (TIMESTAMP, а не DATETIME: последнего в PostgreSQL нет).
+ADDED_COLUMNS = {"gift_items": [("transfer_fee", "INTEGER DEFAULT 0"), ("slug", "VARCHAR(64)")],
+                 "payout_requests": [("net_nano", "BIGINT DEFAULT 0"), ("currency", "VARCHAR(4) DEFAULT 'VLD'")],
+                 "users": [("welcome_bonus", "INTEGER DEFAULT 0"), ("vdt_balance", "INTEGER DEFAULT 0"),
+                           ("vld_bonus", "INTEGER DEFAULT 0"), ("vdt_bonus", "INTEGER DEFAULT 0"),
+                           ("vld_deposited", "INTEGER DEFAULT 0"), ("vld_wagered", "INTEGER DEFAULT 0"),
+                           ("vdt_deposited", "INTEGER DEFAULT 0"), ("vdt_wagered", "INTEGER DEFAULT 0"),
+                           ("reg_ip", "VARCHAR(64)"), ("last_ip", "VARCHAR(64)"), ("device_fp", "VARCHAR(64)"),
+                           ("device_id", "VARCHAR(64)"), ("payout_flagged_at", "TIMESTAMP")],
+                 "ledger": [("currency", "VARCHAR(4) DEFAULT 'VLD'"), ("bucket", "VARCHAR(5) DEFAULT 'main'")],
+                 "pool_entries": [("bonus_amount", "INTEGER DEFAULT 0")],
+                 "pools": [("currency", "VARCHAR(4) DEFAULT 'VLD'"), ("channel_id", "INTEGER")]}
+# индексы, которые модель объявляет для новых баз, а обновлённая база получает только с колонкой — без индекса
+# (имена совпадают с теми, что даёт SQLAlchemy для index=True); users.* — для поиска связанных аккаунтов
+EXTRA_INDEXES = [
+    ("gift_items", "CREATE INDEX IF NOT EXISTS ix_gift_items_slug ON gift_items (slug)"),
+    ("users", "CREATE INDEX IF NOT EXISTS ix_users_reg_ip ON users (reg_ip)"),
+    ("users", "CREATE INDEX IF NOT EXISTS ix_users_last_ip ON users (last_ip)"),
+    ("users", "CREATE INDEX IF NOT EXISTS ix_users_device_fp ON users (device_fp)"),
+    ("users", "CREATE INDEX IF NOT EXISTS ix_users_device_id ON users (device_id)"),
+    ("users", "CREATE INDEX IF NOT EXISTS ix_users_referred_by ON users (referred_by)"),
+]
+
+
 def ensure_columns():
-    """Мини-миграция: добавляет в существующие таблицы колонки, появившиеся позже."""
-    added = {"gift_items": [("transfer_fee", "INTEGER DEFAULT 0"), ("slug", "VARCHAR(64)")],
-             "payout_requests": [("net_nano", "BIGINT DEFAULT 0"), ("currency", "VARCHAR(4) DEFAULT 'VLD'")],
-             "users": [("welcome_bonus", "INTEGER DEFAULT 0"), ("vdt_balance", "INTEGER DEFAULT 0"),
-                       ("vld_bonus", "INTEGER DEFAULT 0"), ("vdt_bonus", "INTEGER DEFAULT 0"),
-                       ("vld_deposited", "INTEGER DEFAULT 0"), ("vld_wagered", "INTEGER DEFAULT 0"),
-                       ("vdt_deposited", "INTEGER DEFAULT 0"), ("vdt_wagered", "INTEGER DEFAULT 0"),
-                       ("reg_ip", "VARCHAR(64)"), ("last_ip", "VARCHAR(64)"), ("device_fp", "VARCHAR(64)"),
-                       ("payout_flagged_at", "DATETIME")],
-             "ledger": [("currency", "VARCHAR(4) DEFAULT 'VLD'"), ("bucket", "VARCHAR(5) DEFAULT 'main'")],
-             "pool_entries": [("bonus_amount", "INTEGER DEFAULT 0")],
-             "pools": [("currency", "VARCHAR(4) DEFAULT 'VLD'"), ("channel_id", "INTEGER")]}
+    """Мини-миграция: добавляет в существующие таблицы колонки и индексы, появившиеся позже."""
+    added = ADDED_COLUMNS
     inspector = db.inspect(db.engine)
     for table, columns in added.items():
         if not inspector.has_table(table):
@@ -472,9 +489,10 @@ def ensure_columns():
         for name, ddl in columns:
             if name not in existing:
                 db.session.execute(db.text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
-    # an upgraded DB gets the slug column but not the index the model declares for fresh DBs
-    if inspector.has_table("gift_items"):
-        db.session.execute(db.text("CREATE INDEX IF NOT EXISTS ix_gift_items_slug ON gift_items (slug)"))
+    # an upgraded DB gets the columns but not the indexes the model declares for fresh DBs
+    for table, sql in EXTRA_INDEXES:
+        if inspector.has_table(table):
+            db.session.execute(db.text(sql))
     db.session.commit()
     # правило 6 часов: у старых живых раундов (бессрочный сейф) срока не было — иначе они не закроются никогда
     if inspector.has_table("pools"):
