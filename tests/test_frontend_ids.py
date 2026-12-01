@@ -150,5 +150,24 @@ check("превью списания «из бонуса · с баланса» 
 check("рефералка: 5% от пополнений бонусом (а не 1% со ставок)", "с их ставок" not in vloody_html
       and "от каждого пополнения друга — бонусом на ставки" in vloody_html)
 
+# ---- волна исправлений: стабильный id устройства, честные тексты, превью списания
+check("api() шлёт X-Device-Id: случайные 32 hex через crypto.getRandomValues, один раз",
+      '"X-Device-Id"' in _js and "crypto.getRandomValues" in _js and _js.count("const deviceId =") == 1)
+check("id устройства хранится в CloudStorage (читается первым) и в localStorage (под try/catch)",
+      "CloudStorage" in _js and "localStorage.getItem" in _js and "localStorage.setItem" in _js
+      and re.search(r"\^\[0-9a-f\]\{32\}\$", _js) is not None)
+check("отпечаток не зависит от поворота экрана (min×max сторон)",
+      "Math.min(screen.width, screen.height)" in _js and "Math.max(screen.width, screen.height)" in _js
+      and 'screen.width + "x" + screen.height' not in _js)
+check("api() не ждёт отпечаток/id дольше 300 мс (Promise.race с таймаутом)",
+      "Promise.race" in _js and re.search(r"Promise\.race\(.*setTimeout\(.*, 300\)", _js) is not None)
+_sb = _js[_js.index("function setBonus("):_js.index("function applySpend(")]
+check("setBonus обновляет превью списания в ставке, аукционе и сейфе",
+      "stakeSync()" in _sb and "aucSplit()" in _sb and '$("vt-split")' in _sb)
+check("демо: карточка отыгрыша говорит «В демо вывод отключён», а не «Вывод доступен»",
+      "В демо вывод отключён" in _js and re.search(r"demo[^\n]*В демо вывод отключён", _js) is not None)
+check("бонус к TON: при ставке 0 подпись «+N% бонусом» не показывается",
+      re.search(r"tonBonusRate\(\) > 0 \?", _js) is not None and "r == null ? 0.05" not in _js)
+
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

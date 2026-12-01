@@ -320,39 +320,39 @@ check("локальные/пустые адреса — «локальные»",
 
 # ---- 10. фиксация IP/отпечатка в before_request
 fresh_ident()
-c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.10", "a" * 32))
+c.get("/api/profile", headers=ip_hdr("r1", "81.2.69.10", "a" * 32))
 check("новый игрок: reg_ip и last_ip — из XFF, отпечаток сохранён",
-      ident("r1") == ("203.0.113.10", "203.0.113.10", "a" * 32), ident("r1"))
-c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.11", "b" * 32))
-check("в течение минуты повторно не пишем", ident("r1") == ("203.0.113.10", "203.0.113.10", "a" * 32), ident("r1"))
+      ident("r1") == ("81.2.69.10", "81.2.69.10", "a" * 32), ident("r1"))
+c.get("/api/profile", headers=ip_hdr("r1", "81.2.69.11", "b" * 32))
+check("в течение минуты повторно не пишем", ident("r1") == ("81.2.69.10", "81.2.69.10", "a" * 32), ident("r1"))
 fresh_ident()
-c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.11", "b" * 32))
+c.get("/api/profile", headers=ip_hdr("r1", "81.2.69.11", "b" * 32))
 check("через минуту: last_ip и отпечаток обновлены, reg_ip — первый",
-      ident("r1") == ("203.0.113.10", "203.0.113.11", "b" * 32), ident("r1"))
+      ident("r1") == ("81.2.69.10", "81.2.69.11", "b" * 32), ident("r1"))
 fresh_ident()
-c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.11", "NOT-HEX!"))
+c.get("/api/profile", headers=ip_hdr("r1", "81.2.69.11", "NOT-HEX!"))
 check("невалидный отпечаток игнорируется", ident("r1")[2] == "b" * 32, ident("r1"))
 fresh_ident()
 c.get("/api/profile", headers=ip_hdr("r1", None, "c" * 70))
 check("слишком длинный отпечаток игнорируется", ident("r1")[2] == "b" * 32, ident("r1"))
 fresh_ident()
 c.get("/api/profile", headers=ip_hdr("r1", None))
-check("запрос без XFF (локальный адрес) не затирает last_ip", ident("r1")[1] == "203.0.113.11", ident("r1"))
-c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.12"))      # без fresh_ident: троттлинг не начинался
+check("запрос без XFF (локальный адрес) не затирает last_ip", ident("r1")[1] == "81.2.69.11", ident("r1"))
+c.get("/api/profile", headers=ip_hdr("r1", "81.2.69.12"))      # без fresh_ident: троттлинг не начинался
 check("запрос без годного IP/отпечатка не запускает поминутный троттлинг",
-      ident("r1")[1] == "203.0.113.12", ident("r1"))
+      ident("r1")[1] == "81.2.69.12", ident("r1"))
 fresh_ident()
-c.get("/api/profile", headers=ip_hdr("r1", "203.0.113.11"))
+c.get("/api/profile", headers=ip_hdr("r1", "81.2.69.11"))
 fresh_ident()
-c.get("/api/admin/payouts", headers={**ADMIN, **ip_hdr("r1", "203.0.113.99")})
-check("служебные маршруты не трогают IP игроков", ident("r1")[1] == "203.0.113.11", ident("r1"))
+c.get("/api/admin/payouts", headers={**ADMIN, **ip_hdr("r1", "81.2.69.99")})
+check("служебные маршруты не трогают IP игроков", ident("r1")[1] == "81.2.69.11", ident("r1"))
 
-for who, ip, fp in (("f1", "203.0.113.20", "d" * 32), ("s1", "203.0.113.30", "e" * 32),
-                    ("s2", "203.0.113.40", "b" * 32),      # отпечаток как у r1
-                    ("x1", "203.0.113.50", "f" * 32)):
+for who, ip, fp in (("f1", "81.2.69.20", "d" * 32), ("s1", "81.2.69.30", "e" * 32),
+                    ("s2", "81.2.69.11", "b" * 32),      # отпечаток и IP как у r1
+                    ("x1", "81.2.69.50", "f" * 32)):
     fresh_ident()
     c.get("/api/profile", headers=ip_hdr(who, ip, fp))
-check("игроки задачи 2 созданы с разными IP", ident("f1")[0] == "203.0.113.20" and ident("s2")[2] == "b" * 32,
+check("игроки задачи 2 созданы с разными IP", ident("f1")[0] == "81.2.69.20" and ident("s2")[2] == "b" * 32,
       (ident("f1"), ident("s2")))
 
 
@@ -363,20 +363,22 @@ def U(**kw):
     return User(**base)
 
 
-check("общий публичный reg_ip ↔ last_ip — связаны",
-      vloody.linked(U(reg_ip="203.0.113.1"), U(id=2, telegram_id=2, last_ip="203.0.113.1")))
+check("общий публичный reg_ip ↔ last_ip и общий отпечаток — связаны",
+      vloody.linked(U(reg_ip="81.2.69.1", device_fp="ab" * 8),
+                    U(id=2, telegram_id=2, last_ip="81.2.69.1", device_fp="ab" * 8)))
 check("оба с 127.0.0.1/::1 — не связаны",
       not vloody.linked(U(reg_ip="127.0.0.1", last_ip="::1"),
                         U(id=2, telegram_id=2, reg_ip="127.0.0.1", last_ip="::1")))
-check("общий отпечаток — связаны", vloody.linked(U(device_fp="ab" * 8), U(id=2, telegram_id=2, device_fp="ab" * 8)))
+check("общий отпечаток без общего IP — не связаны",
+      not vloody.linked(U(device_fp="ab" * 8), U(id=2, telegram_id=2, device_fp="ab" * 8)))
 check("пустые отпечатки и IP — не связаны",
       not vloody.linked(U(device_fp="", reg_ip=""), U(id=2, telegram_id=2, device_fp="", reg_ip="")))
 a, b = U(telegram_id=11), U(id=2, telegram_id=22, referred_by=11)
 check("реферальная связь — linked в обе стороны", vloody.linked(a, b) and vloody.linked(b, a))
 check("реферальная связь — не linked_by_device", not vloody.linked_by_device(a, b))
 check("разные IP и отпечатки без связи — не связаны",
-      not vloody.linked(U(reg_ip="203.0.113.1", device_fp="ab" * 8),
-                        U(id=2, telegram_id=2, reg_ip="203.0.113.2", device_fp="cd" * 8)))
+      not vloody.linked(U(reg_ip="81.2.69.1", device_fp="ab" * 8),
+                        U(id=2, telegram_id=2, reg_ip="81.2.69.2", device_fp="cd" * 8)))
 
 # ---- 12. Stars: основной +N, без бонуса, deposited +N
 setu("s1")
@@ -437,18 +439,18 @@ check("друг сам получил свои +5% к TON", (getu("f1")["vdt_bal
 check("повтор TON-хеша друга — рефералка не второй раз",
       ton_pay("f1", 2 * 10**9, hf) is not True and getu("r1")["vdt_bonus"] == 100, getu("r1"))
 
-# связанные по отпечатку (s2 с тем же fp, что у r1) — рефералки нет
+# связанные по отпечатку и общему публичному IP (s2 — с fp и IP r1) — рефералки нет
 stars_pay("s2", 200, f"p2t2-s2-{RUN}")
-check("тот же отпечаток → рефералки нет", getu("r1")["vld_bonus"] == 10 and getu("s2")["stars_balance"] == 200,
+check("тот же отпечаток и IP → рефералки нет", getu("r1")["vld_bonus"] == 10 and getu("s2")["stars_balance"] == 200,
       (getu("r1"), getu("s2")))
-# связанные по IP: f1 зашёл с IP пригласившего
+# связанные: f1 зашёл с IP и с устройства пригласившего
 fresh_ident()
-c.get("/api/profile", headers=ip_hdr("f1", "203.0.113.11", "d" * 32))
-check("f1 теперь с IP r1", ident("f1")[1] == "203.0.113.11", ident("f1"))
+c.get("/api/profile", headers=ip_hdr("f1", "81.2.69.11", "b" * 32))
+check("f1 теперь с IP и отпечатком r1", ident("f1")[1:] == ("81.2.69.11", "b" * 32), ident("f1"))
 stars_pay("f1", 200, f"p2t2-f1b-{RUN}")
-check("тот же IP → рефералки нет", getu("r1")["vld_bonus"] == 10, getu("r1"))
+check("тот же IP и отпечаток → рефералки нет", getu("r1")["vld_bonus"] == 10, getu("r1"))
 fresh_ident()
-c.get("/api/profile", headers=ip_hdr("f1", "203.0.113.21", "d" * 32))   # last_ip сменился, reg_ip — свой
+c.get("/api/profile", headers=ip_hdr("f1", "81.2.69.21", "d" * 32))   # last_ip сменился, reg_ip — свой
 # забаненный пригласивший — рефералки нет
 with app.app_context():
     User.query.filter_by(telegram_id=IDS["r1"]).first().is_banned = True
@@ -686,15 +688,15 @@ check("VDT-перевод без VDT-отыгрыша — «поставь ещ�
 
 # ---- 21. ставка в раунде связанного аккаунта — 400
 LINKED = "Нельзя ставить в раунде связанного аккаунта"
-IDENT = {"lo": ("198.51.100.70", "198.51.100.71", "7" * 32),
-         "lf": ("198.51.100.80", "198.51.100.80", "7" * 32),      # тот же отпечаток
-         "li": ("198.51.100.90", "198.51.100.71", "9" * 32),      # общий IP (last ↔ last)
-         "lr": (None, None, None), "lr2": (None, None, None),
-         "lc": ("198.51.100.99", "198.51.100.99", "8" * 32)}
+IDENT = {"lo": ("81.2.70.70", "81.2.70.71", "7" * 32, "c" * 32),
+         "lf": ("81.2.70.80", "81.2.70.71", "7" * 32, None),     # тот же отпечаток + общий IP (last ↔ last)
+         "li": ("81.2.70.90", "81.2.70.91", "9" * 32, "c" * 32),  # тот же device_id
+         "lr": (None, None, None, None), "lr2": (None, None, None, None),
+         "lc": ("81.2.70.99", "81.2.70.71", "8" * 32, None)}     # общий IP без отпечатка — не связан
 with app.app_context():
-    for who, (rip, lip, fp) in IDENT.items():
+    for who, (rip, lip, fp, dev) in IDENT.items():
         x = User.query.filter_by(telegram_id=IDS[who]).first()
-        x.reg_ip, x.last_ip, x.device_fp = rip, lip, fp
+        x.reg_ip, x.last_ip, x.device_fp, x.device_id = rip, lip, fp, dev
     User.query.filter_by(telegram_id=IDS["lr"]).first().referred_by = IDS["lo"]    # приглашён организатором
     User.query.filter_by(telegram_id=IDS["lo"]).first().referred_by = IDS["lr2"]   # организатора пригласил lr2
     db.session.commit()
@@ -706,7 +708,7 @@ lv = org_pool("lo", "vault", min_stake=10, vault_max=25)
 with app.app_context():
     lsec = json.loads(db.session.get(Pool, lv).cfg)["secret"]
 miss = 1 if lsec != 1 else 2
-for who, why in (("lf", "тот же отпечаток"), ("li", "общий IP"), ("lr", "приглашён организатором"),
+for who, why in (("lf", "тот же отпечаток и IP"), ("li", "тот же device_id"), ("lr", "приглашён организатором"),
                  ("lr2", "пригласил организатора")):
     r1 = c.post(f"/api/pools/{lw}/stake", headers=hdr(who), json={"amount": 100})
     r2 = c.post(f"/api/pools/{la}/bid", headers=hdr(who), json={"amount": 100})
@@ -715,7 +717,7 @@ for who, why in (("lf", "тот же отпечаток"), ("li", "общий IP
     check(f"связанный ({why}): колесо, аукцион и сейф — 400 «{LINKED}»", got == [(400, LINKED)] * 3, got)
     check(f"связанный ({why}): баланс цел", getu(who)["stars_balance"] == 1000, getu(who))
 r = c.post(f"/api/pools/{lw}/stake", headers=hdr("lc"), json={"amount": 100})
-check("несвязанный игрок ставит в том же раунде — 200", r.status_code == 200, (r.status_code, r.get_json()))
+check("несвязанный игрок (только общий IP) ставит в том же раунде — 200", r.status_code == 200, (r.status_code, r.get_json()))
 r = c.post(f"/api/pools/{lw}/stake", headers=hdr("lo"), json={"amount": 100})
 check("организатор в своём раунде — по-прежнему 400", r.status_code == 400, (r.status_code, r.get_json()))
 with app.app_context():
@@ -751,7 +753,7 @@ check("админ-заявки: payout_flagged_at у помеченного", mi
 check("админ-заявки: есть linked_ids", mine and all(isinstance(x.get("linked_ids"), list) for x in mine), mine[:1])
 card = c.get(f"/api/admin/users/{IDS['lo']}", headers=ADMIN).get_json()
 lids = {x.get("telegram_id") for x in card.get("linked_ids") or []}
-check("карточка: linked_ids — по отпечатку, IP и рефералке в обе стороны",
+check("карточка: linked_ids — по device_id, отпечатку+IP и рефералке в обе стороны",
       {IDS["lf"], IDS["li"], IDS["lr"], IDS["lr2"]} <= lids and IDS["lc"] not in lids and IDS["lo"] not in lids, lids)
 check("карточка: не больше 10 связанных", len(card.get("linked_ids") or []) <= 10)
 check("карточка: payout_flagged_at пуст у непомеченного", card.get("payout_flagged_at") is None,
@@ -769,6 +771,257 @@ with app.app_context():
         [x.id for x in User.query.filter(User.telegram_id.in_(list(IDS.values()))).all()])).delete(
         synchronize_session=False)
     db.session.commit()
+
+# ================================================================== ВОЛНА ИСПРАВЛЕНИЙ: надёжная связка, рефералка, миграция
+import logging                                                  # noqa: E402
+import models                                                   # noqa: E402
+IDS.update({"nb_new": 990002300, "nb_old": 990002301, "nb_dep": 990002302, "nb_led": 990002303,
+            "nb_a": 990002304, "nb_b": 990002305, "nb_ref": 990002306, "nb_vdt": 990002307,
+            "d_org": 990002310, "d_fp": 990002311, "d_ip": 990002312, "d_id": 990002313, "d_fpip": 990002314,
+            "d_priv": 990002315,
+            "rr": 990002320, "rf_fp": 990002321, "rf_id": 990002322, "rf_ip": 990002323,
+            "cap": 990002330})
+for who in ("nb_new", "nb_old", "nb_dep", "nb_led", "nb_a", "nb_b", "nb_ref", "nb_vdt", "d_org", "d_fp", "d_ip",
+            "d_id", "d_fpip", "d_priv", "rr", "rf_fp", "rf_id", "rf_ip", "cap"):
+    c.get("/api/profile", headers=hdr(who))
+GIP, GIP2 = "81.2.69.160", "81.2.69.161"            # публичные глобальные адреса
+DEV = "0123456789abcdef0123456789abcdef"
+
+
+def V(**kw):
+    """Несохранённый игрок для юнит-проверок linked(); device_id — атрибутом (колонка может ещё отсутствовать)."""
+    dev = kw.pop("device_id", None)
+    x = U(**kw)
+    x.device_id = dev
+    return x
+
+
+def B2(**kw):
+    kw.setdefault("id", 2)
+    kw.setdefault("telegram_id", 2)
+    return V(**kw)
+
+
+# ---- 24. какие IP вообще годятся для связки
+lk = getattr(vloody, "is_linkable_ip", None)
+check("is_linkable_ip: публичные IPv4/IPv6 — да",
+      lk is not None and lk("81.2.69.160") and lk("2a00:1450:4001::1"))
+check("is_linkable_ip: loopback, частные, CGNAT, документационные, мусор — нет",
+      lk is not None and not any(lk(x) for x in ("127.0.0.1", "::1", "10.1.2.3", "192.168.0.5", "172.16.4.4",
+                                                 "100.64.1.1", "100.127.255.254", "fc00::1", "fe80::1",
+                                                 "203.0.113.7", "", None, "junk")))
+
+# ---- 25. linked(): IP или отпечаток по отдельности не связывают
+check("только общий отпечаток — НЕ связаны",
+      not vloody.linked(V(device_fp="ab" * 8, reg_ip=GIP), B2(device_fp="ab" * 8, reg_ip=GIP2)))
+check("только общий глобальный IP — НЕ связаны",
+      not vloody.linked(V(device_fp="ab" * 8, reg_ip=GIP), B2(device_fp="cd" * 8, last_ip=GIP)))
+check("отпечаток + общий глобальный IP — связаны",
+      vloody.linked(V(device_fp="ab" * 8, reg_ip=GIP), B2(device_fp="ab" * 8, last_ip=GIP)))
+check("отпечаток + общий частный IP — НЕ связаны",
+      not vloody.linked(V(device_fp="ab" * 8, reg_ip="192.168.1.5"), B2(device_fp="ab" * 8, reg_ip="192.168.1.5")))
+check("отпечаток + общий CGNAT-адрес — НЕ связаны",
+      not vloody.linked(V(device_fp="ab" * 8, last_ip="100.64.3.3"), B2(device_fp="ab" * 8, last_ip="100.64.3.3")))
+check("отпечаток + общий loopback — НЕ связаны",
+      not vloody.linked(V(device_fp="ab" * 8, last_ip="127.0.0.1"), B2(device_fp="ab" * 8, last_ip="127.0.0.1")))
+check("общий device_id — связаны (без IP и отпечатка)", vloody.linked(V(device_id=DEV), B2(device_id=DEV)))
+check("пустые device_id — НЕ связаны", not vloody.linked(V(device_id=""), B2(device_id="")))
+check("linked_by_device: device_id — да, отпечаток+IP — да, одна рефералка — нет",
+      vloody.linked_by_device(V(device_id=DEV), B2(device_id=DEV))
+      and vloody.linked_by_device(V(device_fp="ab" * 8, reg_ip=GIP), B2(device_fp="ab" * 8, reg_ip=GIP))
+      and not vloody.linked_by_device(V(telegram_id=11), B2(telegram_id=22, referred_by=11)))
+check("link_signal называет совпавший признак",
+      getattr(vloody, "link_signal", None) is not None
+      and vloody.link_signal(V(device_id=DEV), B2(device_id=DEV)) == "device_id"
+      and vloody.link_signal(V(device_fp="ab" * 8, reg_ip=GIP), B2(device_fp="ab" * 8, reg_ip=GIP)) == "device_fp+ip"
+      and vloody.link_signal(V(telegram_id=11), B2(telegram_id=22, referred_by=11)) == "referral"
+      and vloody.link_signal(V(device_fp="ab" * 8), B2(device_fp="ab" * 8)) is None)
+
+# ---- 26. фиксация X-Device-Id
+fresh_ident()
+c.get("/api/profile", headers={**ip_hdr("cap", GIP, "a1" * 16), "X-Device-Id": DEV})
+
+
+def devid(who):
+    with app.app_context():
+        return getattr(User.query.filter_by(telegram_id=IDS[who]).first(), "device_id", "NO-COLUMN")
+
+
+check("X-Device-Id сохраняется в users.device_id", devid("cap") == DEV, devid("cap"))
+for bad in ("0123456789ABCDEF0123456789ABCDEF", "abc", "0123456789abcdef0123456789abcde", DEV + "0"):
+    fresh_ident()
+    c.get("/api/profile", headers={**hdr("cap"), "X-Device-Id": bad})
+check("невалидный X-Device-Id игнорируется", devid("cap") == DEV, devid("cap"))
+fresh_ident()
+c.get("/api/profile", headers={**hdr("cap"), "X-Device-Id": "f" * 32})
+check("только X-Device-Id (без IP/отпечатка) тоже фиксируется", devid("cap") == "f" * 32, devid("cap"))
+
+
+def set_ident(who, reg_ip=None, last_ip=None, fp=None, dev=None):
+    with app.app_context():
+        x = User.query.filter_by(telegram_id=IDS[who]).first()
+        x.reg_ip, x.last_ip, x.device_fp = reg_ip, last_ip, fp
+        if hasattr(x, "device_id"):
+            x.device_id = dev
+        db.session.commit()
+
+
+# ---- 27. ставки в раунде организатора: связка только по надёжным признакам + лог
+set_ident("d_org", GIP, "192.168.1.5", "1" * 32, "2" * 32)
+set_ident("d_fp", "81.2.69.180", "81.2.69.181", "1" * 32, None)         # только отпечаток
+set_ident("d_ip", "81.2.69.190", GIP, "3" * 32, None)                   # только общий глобальный IP
+set_ident("d_id", "81.2.69.200", "81.2.69.200", "4" * 32, "2" * 32)     # тот же device_id
+set_ident("d_fpip", "81.2.69.210", GIP, "1" * 32, None)                 # отпечаток + общий глобальный IP
+set_ident("d_priv", "192.168.1.5", "10.0.0.7", "1" * 32, None)          # отпечаток + общий частный IP
+for who in ("d_fp", "d_ip", "d_id", "d_fpip", "d_priv"):
+    setu(who, stars_balance=1000)
+_recs = []
+
+
+class _H(logging.Handler):
+    def emit(self, record):
+        _recs.append(record.getMessage())
+
+
+_h = _H(level=logging.INFO)
+vloody.log.addHandler(_h)
+_lvl = vloody.log.level
+vloody.log.setLevel(logging.INFO)
+dw = org_pool("d_org", "wheel")
+got = {}
+for who in ("d_fp", "d_ip", "d_id", "d_fpip", "d_priv"):
+    r = c.post(f"/api/pools/{dw}/stake", headers=hdr(who), json={"amount": 100})
+    got[who] = (r.status_code, (r.get_json() or {}).get("error"))
+vloody.log.removeHandler(_h)
+vloody.log.setLevel(_lvl)
+check("только отпечаток — ставка в раунде организатора проходит", got["d_fp"][0] == 200, got["d_fp"])
+check("только общий IP — ставка проходит", got["d_ip"][0] == 200, got["d_ip"])
+check("тот же отпечаток + общий частный IP — ставка проходит", got["d_priv"][0] == 200, got["d_priv"])
+check("тот же device_id — 400", got["d_id"] == (400, LINKED), got["d_id"])
+check("отпечаток + общий глобальный IP — 400", got["d_fpip"] == (400, LINKED), got["d_fpip"])
+log_id = [m for m in _recs if str(IDS["d_id"]) in m and str(IDS["d_org"]) in m]
+log_fp = [m for m in _recs if str(IDS["d_fpip"]) in m and str(IDS["d_org"]) in m]
+check("отказ записан в лог: оба id и признак device_id", log_id and "device_id" in log_id[0], _recs)
+check("отказ записан в лог: оба id и признак device_fp+ip", log_fp and "device_fp+ip" in log_fp[0], _recs)
+
+# ---- 28. админка: linked_ids по тем же правилам
+card = c.get(f"/api/admin/users/{IDS['d_org']}", headers=ADMIN).get_json()
+lids = {x.get("telegram_id") for x in card.get("linked_ids") or []}
+check("админка: linked_ids — device_id и отпечаток+IP",
+      {IDS["d_id"], IDS["d_fpip"]} <= lids, lids)
+check("админка: только отпечаток / только IP / отпечаток + частный IP — не связаны",
+      not ({IDS["d_fp"], IDS["d_ip"], IDS["d_priv"]} & lids), lids)
+check("админка: карточка показывает device_id", card.get("device_id") == "2" * 32, card.get("device_id"))
+
+# ---- 29. рефералка с депозита: пропуск только при надёжной связке
+for who in ("rr", "rf_fp", "rf_id", "rf_ip"):
+    setu(who)
+bump("rf_fp", referred_by=IDS["rr"])
+bump("rf_id", referred_by=IDS["rr"])
+bump("rf_ip", referred_by=IDS["rr"])
+set_ident("rr", GIP2, GIP2, "7" * 32, "8" * 32)
+set_ident("rf_fp", "81.2.69.220", "81.2.69.220", "7" * 32, None)       # только отпечаток
+set_ident("rf_id", "81.2.69.221", "81.2.69.221", "9" * 32, "8" * 32)   # тот же device_id
+set_ident("rf_ip", GIP2, GIP2, "a" * 32, None)                          # только IP
+stars_pay("rf_fp", 200, f"p2t4-rffp-{RUN}")
+check("друг с тем же отпечатком (без IP) — рефералка начислена", getu("rr")["vld_bonus"] == 10, getu("rr"))
+stars_pay("rf_ip", 200, f"p2t4-rfip-{RUN}")
+check("друг с тем же IP (без отпечатка) — рефералка начислена", getu("rr")["vld_bonus"] == 20, getu("rr"))
+stars_pay("rf_id", 200, f"p2t4-rfid-{RUN}")
+check("друг с тем же device_id — рефералки нет", getu("rr")["vld_bonus"] == 20 and getu("rf_id")["stars_balance"] == 200,
+      (getu("rr"), getu("rf_id")))
+
+# ---- 30. M5: друга и пригласившего блокируем в порядке id
+_locked = []
+_orig_lock2 = vloody.lock
+
+
+def _spy_lock(user):
+    _locked.append(user.id)
+    return _orig_lock2(user)
+
+
+vloody.lock = _spy_lock
+try:
+    stars_pay("rf_fp", 100, f"p2t4-rffp2-{RUN}")
+finally:
+    vloody.lock = _orig_lock2
+pair = [x for x in _locked if x in (uid("rr"), uid("rf_fp"))]
+check("credit_deposit: блокировки друга и пригласившего — по возрастанию id",
+      len(pair) >= 2 and pair[:2] == sorted([uid("rr"), uid("rf_fp")]), (pair, uid("rr"), uid("rf_fp")))
+
+# ---- 31. referral_bind: только новый игрок, без депозитов, без цикла
+BIND_LATE = "Пригласившего можно указать только в первые 24 часа и до первого пополнения"
+BIND_CYCLE = "Нельзя пригласить друг друга"
+
+
+def code_of(who):
+    return c.get("/api/profile", headers=hdr(who)).get_json()["referral"]["code"]
+
+
+def bind(who, code):
+    r = c.post("/api/referral/bind", headers=hdr(who), json={"code": code})
+    return r.status_code, r.get_json() or {}
+
+
+rc = code_of("nb_ref")
+check("новый игрок без депозитов — привязка проходит", bind("nb_new", rc) == (200, {"bound": True}), bind("nb_new", rc))
+with app.app_context():
+    x = User.query.filter_by(telegram_id=IDS["nb_old"]).first()
+    x.registered_at = vloody.now() - vloody.timedelta(hours=25)
+    db.session.commit()
+check("зарегистрирован 25 ч назад — 400", bind("nb_old", rc) == (400, {"error": BIND_LATE}), bind("nb_old", rc))
+bump("nb_dep", vld_deposited=100)
+check("после пополнения Stars (vld_deposited) — 400", bind("nb_dep", rc) == (400, {"error": BIND_LATE}),
+      bind("nb_dep", rc))
+bump("nb_vdt", vdt_deposited=500)
+check("после пополнения TON (vdt_deposited) — 400", bind("nb_vdt", rc) == (400, {"error": BIND_LATE}),
+      bind("nb_vdt", rc))
+with app.app_context():
+    db.session.add(LedgerTx(user_id=uid("nb_led"), kind="deposit", amount=50, currency="VLD", bucket="main",
+                            title="old deposit", ref=f"p2t4-led-{RUN}"))
+    db.session.commit()
+check("есть проводка deposit (счётчики нулевые) — 400", bind("nb_led", rc) == (400, {"error": BIND_LATE}),
+      bind("nb_led", rc))
+with app.app_context():
+    refs_ = [User.query.filter_by(telegram_id=IDS[w]).first().referred_by for w in ("nb_old", "nb_dep", "nb_vdt", "nb_led")]
+check("отказанные привязки ничего не записали", refs_ == [None] * 4, refs_)
+check("nb_a приглашён nb_b — проходит", bind("nb_a", code_of("nb_b"))[0] == 200)
+check("встречная привязка nb_b → nb_a — 400 «Нельзя пригласить друг друга»",
+      bind("nb_b", code_of("nb_a")) == (400, {"error": BIND_CYCLE}), bind("nb_b", code_of("nb_a")))
+with app.app_context():
+    check("цикл не записан", User.query.filter_by(telegram_id=IDS["nb_b"]).first().referred_by is None)
+    LedgerTx.query.filter_by(ref=f"p2t4-led-{RUN}").delete(synchronize_session=False)
+    db.session.commit()
+
+# ---- 32. M6: без TON-кошелька бонус к TON не обещаем
+_tw = vloody.TON_WALLET
+try:
+    vloody.TON_WALLET = ""
+    r0 = c.get("/api/profile", headers=hdr("nb_new")).get_json()["rates"]["ton_bonus"]
+    vloody.TON_WALLET = "UQ" + "A" * 46
+    r1 = c.get("/api/profile", headers=hdr("nb_new")).get_json()["rates"]["ton_bonus"]
+finally:
+    vloody.TON_WALLET = _tw
+check("rates.ton_bonus = 0 без TON-кошелька (демо-оплата бонуса не даёт)", r0 == 0, r0)
+check("rates.ton_bonus = 0.05 при настоящем кошельке", r1 == 0.05, r1)
+
+# ---- 33. I1: миграция совместима с PostgreSQL, индексы связки
+cols = getattr(models, "ADDED_COLUMNS", {})
+ddl = dict(cols.get("users", []))
+check("миграция: payout_flagged_at — TIMESTAMP (DATETIME нет в PostgreSQL)",
+      ddl.get("payout_flagged_at") == "TIMESTAMP"
+      and not any("DATETIME" in d for t in cols.values() for _, d in t), ddl.get("payout_flagged_at"))
+check("миграция: users.device_id VARCHAR(64)", ddl.get("device_id") == "VARCHAR(64)", ddl.get("device_id"))
+idx_sql = " ".join(sql for _, sql in getattr(models, "EXTRA_INDEXES", []))
+check("миграция: CREATE INDEX IF NOT EXISTS для reg_ip, last_ip, device_fp, device_id, referred_by",
+      all(f"ix_users_{c_} ON users ({c_})" in idx_sql for c_ in ("reg_ip", "last_ip", "device_fp", "device_id",
+                                                                   "referred_by"))
+      and idx_sql.count("CREATE INDEX IF NOT EXISTS") >= 6, idx_sql)
+with app.app_context():
+    have = {i["name"] for i in db.inspect(db.engine).get_indexes("users")}
+check("индексы созданы в базе", {"ix_users_reg_ip", "ix_users_last_ip", "ix_users_device_fp", "ix_users_device_id",
+                                 "ix_users_referred_by"} <= have, have)
 
 # ================================================================== уборка
 with app.app_context():
